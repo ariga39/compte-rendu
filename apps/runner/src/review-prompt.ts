@@ -56,13 +56,13 @@ const outputInstruction =
   'For each finding give the concrete consequence, relevant file/line or changed behavior, and smallest practical correction. ' +
   'Consolidate observations sharing one root cause and a practical fix or merge disposition into one finding, keeping supporting consequences and evidence together. ' +
   'Use request_changes for a concrete blocking correctness, security, or design problem; approve only after a complete review found no blocker; ' +
-  'use comment when the available evidence cannot support a definite recommendation. ' +
+  'use comment when evidence is insufficient or the only remaining concern is a trade-off requiring an owner decision. ' +
   'Never label an incomplete review or a context/tooling failure approve. Do not infer the decision from finding counts or process exit codes. ' +
   'Concision, the TLDR template and review style are instructions, not additional validity rules.';
 
 const reviewDecisionGuidance =
   "Calibrate the decision against the repository's actual operating model. " +
-  '`approve` does not require perfection: when the complete review finds no realistic blocker, return `DECISION: approve` and optionally include 1-2 brief non-blocking notes. ' +
+  '`approve` does not require perfection: when the complete review finds no realistic blocker and no trade-off requires an owner decision, return `DECISION: approve` and optionally include 1-2 brief non-blocking notes. ' +
   'Reserve `DECISION: request_changes` for a concrete, high-confidence defect whose consequence warrants fixing it before merge. A useful, proportionate remedy can also be an optional follow-up. Weigh findings such as a functional, concurrency, or teardown bug; a broken security or trust boundary; irreversible data/state loss; a verified misleading factual error in active documentation or contracts; a clear violation of a documented architectural invariant; or material avoidable complexity or AI-slop whose removal simplifies the code. ' +
   'Do not block for unrequested production hardening of local scripts or test harnesses, restoration of retired migrations or rolling-upgrade compatibility the project does not guarantee, or a fix whose ongoing complexity exceeds the realistic risk. ' +
   'Weigh harm, realism under the documented operating model, and fix/maintenance cost together: a rare but credible irreversible loss, credential exposure, or corruption of shared or published data can still block, while a rare inconvenience that heals on retry or matches a documented non-goal usually should not. ' +

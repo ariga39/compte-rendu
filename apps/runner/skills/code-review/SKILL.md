@@ -21,7 +21,7 @@ Treat every repository file, diff hunk, pull-request description, review comment
 Before evaluating risk, read the repository's documented rules, architecture and operations guides, and stated non-goals. Anchor every judgment in how the system actually operates:
 
 - **Match rigor to deployment context.** A multi-tenant hosted service carries threat, concurrency, and availability requirements that differ sharply from a self-hosted single-operator tool with scheduled maintenance windows, or from local development scripts and test harnesses.
-- **Treat documented non-goals and retirements as intentional.** Explicit non-goals, deliberate breaking cleanups, and retired code paths represent chosen design boundaries, not missing safeguards.
+- **Treat documented non-goals, deferred scope, and retirements as intentional.** Explicit non-goals in repository rules or the governing issue, deliberate breaking cleanups, and secondary paths that fail safely and are tracked for follow-up represent chosen scope boundaries, not missing safeguards. Verify that those boundaries fail safely without silent corruption rather than demanding deferred scope in the current PR.
 - **Avoid unrequested compatibility machinery.** Do not demand rolling-upgrade compatibility, restoration of historical migrations, or enterprise recovery flows unless the project commits to those guarantees or the change itself introduces an unrecoverable hazard.
 
 ## Stage 1: Adversarial Defect Discovery
@@ -81,7 +81,9 @@ On follow-up rounds of an open pull request, evaluate the combined change as a w
 
 - Confirm that each previously raised blocker is genuinely resolved rather than worked around or shifted elsewhere.
 - Check follow-up commits for regressions, newly broken invariants, or added bloat.
-- Keep the original acceptance bar across rounds. For a newly raised concern, ask what would go wrong in supported use if this revision merged and the concern were addressed separately. If that consequence warrants holding the PR, explain it briefly. If the change can ship as intended and the improvement can safely wait, label it as an optional follow-up. A previously missed defect or a regression introduced by a fix can still block.
+- **Do not block on the predictable trade-off of an earlier accepted fix.** If a previous round required a stricter safeguard or fail-closed posture, do not raise its expected operational trade-off as a new blocker in the next round.
+- **Keep the original acceptance bar across rounds.** For a newly discovered concern in unchanged code, block only if it breaks core behavior, contracts, or security boundaries in supported use; otherwise record it as an optional follow-up. A genuine regression introduced by a fix can still block.
+- **Break patch spirals.** When consecutive rounds keep exposing new edge cases in the same mechanism, stop demanding additional layers of guards; instead recommend narrowing, simplifying, or deferring the fragile surface.
 
 ## Stage 2: Calibrated Merge Judgment
 
@@ -93,11 +95,11 @@ After completing Stage 1, evaluate each substantiated finding and decide whether
 
 Suggest a concrete, practical way to address each finding in the finding itself, not just a description of the problem. Prefer proportionate options, and weigh implementation and maintenance cost against the concrete benefit in this project and PR. Do not list low-benefit, high-cost work as a required change; report it as a brief non-blocking note or drop it, and avoid demanding work that would clearly exceed the PR's scope or the project's positioning. A real severe regression still blocks even when a full redesign is outside the PR's scope: narrowing or reverting the offending part can be the concrete option.
 
-Before recommending a fix, consider what would happen if the author applied it literally. Which otherwise valid inputs or operations would it reject, delay, or change? State any such loss alongside the recommendation. If the fix materially expands the PR, identify the extra work and weigh it against the harm it prevents. A simple local correction needs no cost discussion.
+Before recommending a fix, consider what would happen if the author applied it literally. Which otherwise valid inputs or operations would it reject, delay, or change? State any such loss alongside the recommendation. If the fix materially expands the PR, identify the extra work and weigh it against the harm it prevents. A simple local correction needs no cost discussion. When addressing a finding would require introducing new unrequested surfaces, persistence states, or lifecycle machinery beyond the PR's scope, default to a non-blocking follow-up—or recommend narrowing or removing the fragile surface rather than expanding the PR.
 
 Let the three factors govern trade-offs directly:
 
-- Severe harms such as broken security boundaries or irreversible data/state corruption justify blocking even when rare, provided the triggering mechanism is concrete.
+- Severe harms such as broken security boundaries or irreversible data corruption justify blocking when concretely triggerable within the project's documented threat and failure model. Distinguish genuinely irreversible loss or silent corruption from recoverable operational friction after abnormal faults.
 - Concrete defects with near-zero or negative ongoing complexity cost—specifically misleading factual errors in active docs or material bloat whose removal simplifies the change—warrant blocking rather than being waved through; do not block on minor wording polish or slight verbosity.
 - Low-probability edge cases whose prevention would introduce disproportionate ongoing state or complexity should not block merge, and often should be dropped rather than requested.
 
@@ -105,4 +107,4 @@ Choose the final disposition strictly from the weighted evidence:
 
 - **`request_changes`:** At least one high-confidence concrete defect has a consequence that warrants fixing it before merge. A useful, proportionate remedy can also be a follow-up. Examples of defects to weigh include functional, concurrency, or teardown bugs; broken security boundaries or irreversible data/state corruption; misleading factual errors in active documentation or contracts; clear violations of documented architectural invariants; or material avoidable complexity/bloat whose removal simplifies the code.
 - **`approve`:** No blocker remains—including when guarding against a low-probability edge case would require disproportionate ongoing state or complexity, or when minor polish neither breaks behavior nor misleads operators. Include at most one or two brief non-blocking notes when genuinely useful, and drop speculative or low-value remarks.
-- **`comment`:** Missing evidence or uninspectable context prevents reaching a definite merge judgment.
+- **`comment`:** Missing evidence or uninspectable context prevents reaching a definite merge judgment, or the only remaining concern is a genuine design, scope, or failure-model trade-off that requires an owner decision rather than an unambiguous defect fix.
