@@ -347,6 +347,56 @@ test('filters request details by route and resets pagination', async ({ page, ha
   expect(asked.at(-1)).toBe('/api/jobs/run-effort/effort-details');
 });
 
+test('shows a failed filtered load without the empty state and retries the selected route', async ({
+  page,
+  harness,
+  base,
+}) => {
+  harness.setSession(operator());
+  const asked: string[] = [];
+  let filteredLoads = 0;
+  harness.setHandler((url) => {
+    if (url.pathname === '/api/jobs/run-effort/effort-details') {
+      asked.push(url.pathname + url.search);
+      if (url.searchParams.get('route') === responsesRoute) {
+        filteredLoads += 1;
+        return filteredLoads === 1 ? { status: 503 } : ok(page1({ requests: [] }));
+      }
+      return ok(page1());
+    }
+    if (url.pathname === '/api/jobs/run-effort') return ok(detail);
+    return { status: 404 };
+  });
+  await page.goto(base + '/jobs/run-effort');
+  await page.getByTestId('load-effort-details').click();
+
+  const filter = page.getByTestId('effort-route-filter');
+  await expect(filter.locator('option')).toHaveCount(3);
+  await filter.selectOption(responsesRoute);
+
+  const section = page.locator('section[aria-label="Per-request thinking effort"]');
+  await expect(section.getByRole('alert')).toHaveText(
+    'Could not load request details. This may be temporary.',
+  );
+  await expect(
+    section.getByText('No request-level records were retained for this selection.'),
+  ).toHaveCount(0);
+  await expect(filter).toHaveValue(responsesRoute);
+
+  await section.getByRole('button', { name: 'Retry request details' }).click();
+
+  await expect(section.getByRole('alert')).toHaveCount(0);
+  await expect(
+    section.getByText('No request-level records were retained for this selection.'),
+  ).toBeVisible();
+  await expect(filter).toHaveValue(responsesRoute);
+  expect(asked).toEqual([
+    '/api/jobs/run-effort/effort-details',
+    '/api/jobs/run-effort/effort-details?route=' + encodeURIComponent(responsesRoute),
+    '/api/jobs/run-effort/effort-details?route=' + encodeURIComponent(responsesRoute),
+  ]);
+});
+
 test('keeps every frozen route selectable with empty usage and all-Default configuration', async ({
   page,
   harness,
