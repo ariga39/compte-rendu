@@ -1292,9 +1292,7 @@ describe('Runner multi-model review', () => {
       expect(prompt).not.toContain('## Review:');
       expect(prompt).toContain('`approve` does not require perfection');
       expect(prompt).toContain('optionally include 1-2 brief non-blocking notes');
-      expect(prompt).toContain(
-        'Reserve `DECISION: request_changes` for a concrete, high-confidence blocking defect',
-      );
+      expect(prompt).toContain('whose consequence warrants fixing it before merge');
       expect(prompt).toContain(
         'a verified misleading factual error in active documentation or contracts',
       );
