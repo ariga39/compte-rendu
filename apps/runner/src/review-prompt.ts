@@ -101,6 +101,7 @@ export const reviewPrompt = (input: ReviewPromptInput): string => {
     reviewers.map(({ participant, model }) => `- ${participant}: ${model}`).join('\n') +
     '\nThe full Review task and Final output contract are provided to each reviewer in its system instructions. As supervisor, do not load the skill yourself. Delegate repository inspection to the reviewers. ' +
     'Once their reviews return, only synthesize the supplied results: compare their evidence, remove duplicates and weak claims, and preserve substantive disagreements rather than forcing consensus. ' +
+    'Keep retained non-blocking suggestions visibly optional when the synthesized decision is `request_changes`; do not present them as required changes. ' +
     'Do not load skills or inspect code during synthesis; use only the supplied reviews to handle conflicting advice. ' +
     'Do not request follow-up reviews or verification rounds, and do not inspect the repository again to verify their conclusions. ' +
     'Express unresolved uncertainty in the final review instead of starting another round.\n';

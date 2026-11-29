@@ -1319,6 +1319,9 @@ describe('Runner multi-model review', () => {
     );
     expect(multiSupervisorPrompt).toContain('Do not load skills or inspect code during synthesis');
     expect(multiSupervisorPrompt).toContain(
+      'Keep retained non-blocking suggestions visibly optional when the synthesized decision is `request_changes`',
+    );
+    expect(multiSupervisorPrompt).toContain(
       'use exactly this task instruction as the prompt: ' +
         '"Perform one independent review using the complete task and output contract in your system instructions."',
     );
