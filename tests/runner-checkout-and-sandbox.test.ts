@@ -970,7 +970,7 @@ describe('Runner Job HTTP interface', () => {
       ])
         expect(skill.body).toContain(section);
       expect(skill.body.replace(/\s+/g, ' ')).toContain(
-        'Do not move goalposts by inventing progressively lower-probability environmental edge cases',
+        'what would go wrong in supported use if this revision merged and the concern were addressed separately',
       );
       expect(skill.body.replace(/\s+/g, ' ')).toContain(
         'evaluate the combined change as a whole rather than only the latest commit delta',
@@ -1028,9 +1028,7 @@ describe('Runner Job HTTP interface', () => {
     expect(deliveredPrompt).toContain('do not use the admitted base as the diff starting point');
     expect(deliveredPrompt).toContain('`approve` does not require perfection');
     expect(deliveredPrompt).toContain('optionally include 1-2 brief non-blocking notes');
-    expect(deliveredPrompt).toContain(
-      'Reserve `DECISION: request_changes` for a concrete, high-confidence blocking defect',
-    );
+    expect(deliveredPrompt).toContain('whose consequence warrants fixing it before merge');
     expect(deliveredPrompt).toContain(
       'a verified misleading factual error in active documentation or contracts',
     );

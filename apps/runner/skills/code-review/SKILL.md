@@ -81,7 +81,7 @@ On follow-up rounds of an open pull request, evaluate the combined change as a w
 
 - Confirm that each previously raised blocker is genuinely resolved rather than worked around or shifted elsewhere.
 - Check follow-up commits for regressions, newly broken invariants, or added bloat.
-- Hold the acceptance bar steady across rounds. Do not move goalposts by inventing progressively lower-probability environmental edge cases or nitpicking already-settled helper code once prior blockers are addressed.
+- Keep the original acceptance bar across rounds. For a newly raised concern, ask what would go wrong in supported use if this revision merged and the concern were addressed separately. If that consequence warrants holding the PR, explain it briefly. If the change can ship as intended and the improvement can safely wait, label it as an optional follow-up. A previously missed defect or a regression introduced by a fix can still block.
 
 ## Stage 2: Calibrated Merge Judgment
 
@@ -103,6 +103,6 @@ Let the three factors govern trade-offs directly:
 
 Choose the final disposition strictly from the weighted evidence:
 
-- **`request_changes`:** At least one high-confidence concrete defect remains with a proportionate fix—functional, concurrency, or teardown bugs; broken security boundaries or irreversible data/state corruption; misleading factual errors in active documentation or contracts; clear violations of documented architectural invariants; or material avoidable complexity/bloat whose removal simplifies the code.
+- **`request_changes`:** At least one high-confidence concrete defect has a consequence that warrants fixing it before merge. A useful, proportionate remedy can also be a follow-up. Examples of defects to weigh include functional, concurrency, or teardown bugs; broken security boundaries or irreversible data/state corruption; misleading factual errors in active documentation or contracts; clear violations of documented architectural invariants; or material avoidable complexity/bloat whose removal simplifies the code.
 - **`approve`:** No blocker remains—including when guarding against a low-probability edge case would require disproportionate ongoing state or complexity, or when minor polish neither breaks behavior nor misleads operators. Include at most one or two brief non-blocking notes when genuinely useful, and drop speculative or low-value remarks.
 - **`comment`:** Missing evidence or uninspectable context prevents reaching a definite merge judgment.
