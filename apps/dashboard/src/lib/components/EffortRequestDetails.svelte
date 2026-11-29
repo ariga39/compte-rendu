@@ -238,6 +238,13 @@
       {#if requests.length === 0}
         {#if loading}
           <p class="muted" aria-busy="true">Loading request details…</p>
+        {:else if error !== null}
+          <button
+            class="bx--btn bx--btn--tertiary bx--btn--sm"
+            onclick={() => load()}
+          >
+            Retry request details
+          </button>
         {:else}
           <p class="muted">No request-level records were retained for this selection.</p>
         {/if}
