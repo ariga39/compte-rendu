@@ -970,7 +970,7 @@ describe('Runner Job HTTP interface', () => {
       ])
         expect(skill.body).toContain(section);
       expect(skill.body.replace(/\s+/g, ' ')).toContain(
-        'what would go wrong in supported use if this revision merged and the concern were addressed separately',
+        'A genuine regression introduced by a fix can still block.',
       );
       expect(skill.body.replace(/\s+/g, ' ')).toContain(
         'evaluate the combined change as a whole rather than only the latest commit delta',
@@ -979,7 +979,7 @@ describe('Runner Job HTTP interface', () => {
         'minor polish neither breaks behavior nor misleads operators',
       );
       expect(skill.body.replace(/\s+/g, ' ')).toContain(
-        'Severe harms such as broken security boundaries or irreversible data/state corruption justify blocking even when rare',
+        "within the project's documented threat and failure model",
       );
     }
     const deliveredPrompt = (agentArgs?.join(' ') ?? '').replace(/\s+/g, ' ');
