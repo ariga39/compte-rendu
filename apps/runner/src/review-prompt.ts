@@ -41,20 +41,24 @@ const reviewSkill =
   'The skill supplies the review method; this contract controls scope, tool permissions, orchestration and final output. ' +
   'Do not fetch or install skills. If the bundled skill cannot be loaded, report the limitation rather than claiming a complete review. ';
 
-const outputInstruction =
+const outputFormat =
   'Return your final answer in exactly this form, without a Markdown fence or surrounding prose. ' +
   'Start with one line in the form `DECISION: approve`. The only allowed values after `DECISION:` are `approve`, `request_changes`, and `comment`. ' +
   'Then one blank line, then the complete publishable review as raw Markdown. ' +
   'The `DECISION:` line must be the first line and contain exactly one allowed decision. Do not wrap the review in JSON, quotes, or a code fence; write Markdown directly. ' +
   'The raw Markdown is the complete publishable review, not a record of your reasoning or tool activity. ' +
-  "The Markdown's first line should be TLDR: followed by your recommendation and the decisive reason. " +
+  "The Markdown's first line should be TLDR: followed by your recommendation and the decisive reason. ";
+
+const independentReviewBody =
   'Keep the review concise: after that line, include only actionable findings and necessary evidence. ' +
   'Do not repeat the PR description, summarize every file, list checks performed, inventory changes, narrate your process, or pad a clean review. ' +
   'For a clean review, a short TLDR: Approve — no blocking issues found. is enough. ' +
   'Use enough detail to explain a real problem without repetition. ' +
   'Return at most five findings, most important first, without duplicates. ' +
   'For each finding give the concrete consequence, relevant file/line or changed behavior, and smallest practical correction. ' +
-  'Consolidate observations sharing one root cause and a practical fix or merge disposition into one finding, keeping supporting consequences and evidence together. ' +
+  'Consolidate observations sharing one root cause and a practical fix or merge disposition into one finding, keeping supporting consequences and evidence together. ';
+
+const decisionInstruction =
   'Use request_changes for a concrete blocking correctness, security, or design problem; approve only after a complete review found no blocker; ' +
   'use comment when evidence is insufficient or the only remaining concern is a trade-off requiring an owner decision. ' +
   'Never label an incomplete review or a context/tooling failure approve. Do not infer the decision from finding counts or process exit codes. ' +
@@ -68,7 +72,7 @@ const reviewDecisionGuidance =
   'Weigh harm, realism under the documented operating model, and fix/maintenance cost together: a rare but credible irreversible loss, credential exposure, or corruption of shared or published data can still block, while a rare inconvenience that heals on retry or matches a documented non-goal usually should not. ' +
   'Do not block for a stylistic preference. ';
 
-const reviewOutputInstruction = `${reviewDecisionGuidance}${outputInstruction}`;
+const reviewOutputInstruction = `${reviewDecisionGuidance}${outputFormat}${independentReviewBody}${decisionInstruction}`;
 
 const reviewTaskSection = (input: ReviewPromptInput): string => {
   const task =
@@ -100,15 +104,16 @@ export const reviewPrompt = (input: ReviewPromptInput): string => {
     'Do not restate, summarize, or replace that trusted task. Wait for every configured reviewer to return, then synthesize one final review:\n' +
     reviewers.map(({ participant, model }) => `- ${participant}: ${model}`).join('\n') +
     '\nThe full Review task and Final output contract are provided to each reviewer in its system instructions. As supervisor, do not load the skill yourself. Delegate repository inspection to the reviewers. ' +
-    'Once their reviews return, only synthesize the supplied results: compare their evidence, remove duplicates and weak claims, and preserve substantive disagreements rather than forcing consensus. ' +
-    'Keep retained non-blocking suggestions visibly optional when the synthesized decision is `request_changes`; do not present them as required changes. ' +
+    'Once their reviews return, only synthesize the supplied results. Open the publishable Markdown with a one-line TLDR conclusion. Preserve every distinct reviewer finding and proposed remedy in the body, including its triggering conditions, affected paths, consequences, supporting evidence, code references, and test scenarios wherever supplied. Merge only overlapping content, retaining the distinct details and alternative fixes from each account. ' +
+    'Keep non-blocking suggestions visibly optional. Report disagreements and uncertainty as the reviewers expressed them. Do not discard a finding on your own assessment or add claims, requirements, or fixes the reviewers did not supply. ' +
     'Do not load skills or inspect code during synthesis; use only the supplied reviews to handle conflicting advice. ' +
     'Do not request follow-up reviews or verification rounds, and do not inspect the repository again to verify their conclusions. ' +
     'Express unresolved uncertainty in the final review instead of starting another round.\n';
-  return `${execution}\nFinal output:\n${outputInstruction}`;
+  return `${execution}\nFinal output:\n${outputFormat}${decisionInstruction}`;
 };
 
 export const reviewCorrectionPrompt =
   'Your final response did not contain a valid review submission. Use the analysis and conclusion already present in this session; do not repeat the review or call more tools. ' +
   'Return the required DECISION header form; do not return JSON or escape Markdown as a JSON string. ' +
-  outputInstruction;
+  outputFormat +
+  decisionInstruction;

@@ -1310,15 +1310,17 @@ describe('Runner multi-model review', () => {
     }
     expect(multiSupervisorPrompt).toContain('reviewer-0');
     expect(multiSupervisorPrompt).toContain('reviewer-1');
-    expect(multiSupervisorPrompt).toContain('synthesize');
+    expect(multiSupervisorPrompt).toContain(
+      'Preserve every distinct reviewer finding and proposed remedy',
+    );
+    expect(multiSupervisorPrompt).not.toContain('Return at most five findings');
+    expect(multiSupervisorPrompt).not.toContain('remove duplicates and weak claims');
     expect(multiSupervisorPrompt).toContain('As supervisor, do not load the skill yourself');
     expect(multiSupervisorPrompt).toContain(
       'The full Review task and Final output contract are provided to each reviewer in its system instructions',
     );
     expect(multiSupervisorPrompt).toContain('Do not load skills or inspect code during synthesis');
-    expect(multiSupervisorPrompt).toContain(
-      'Keep retained non-blocking suggestions visibly optional when the synthesized decision is `request_changes`',
-    );
+    expect(multiSupervisorPrompt).toContain('Keep non-blocking suggestions visibly optional');
     expect(multiSupervisorPrompt).toContain(
       'use exactly this task instruction as the prompt: ' +
         '"Perform one independent review using the complete task and output contract in your system instructions."',
