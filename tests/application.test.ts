@@ -85,7 +85,6 @@ it('issues a relay grant only to the Runner owning the frozen review routes', as
       }),
       revoke: async () => ({ kind: 'revoked' as const }),
       usage: async () => null,
-      effortStates: async () => ({ routes: [] }),
       effortDetails: async () => null,
     },
   });
@@ -179,7 +178,6 @@ it('issues a versioned relay grant with only frozen client descriptors', async (
       },
       revoke: async () => ({ kind: 'revoked' as const }),
       usage: async () => null,
-      effortStates: async () => ({ routes: [] }),
       effortDetails: async () => null,
     },
   });
@@ -293,7 +291,6 @@ it('returns the stored 503 when Runner LLM control reads malformed configuration
       },
       revoke: async () => ({ kind: 'revoked' as const }),
       usage: async () => null,
-      effortStates: async () => ({ routes: [] }),
       effortDetails: async () => null,
     },
   });
@@ -362,7 +359,6 @@ it('fails closed when the relay cannot issue version 2 grants', async () => {
       issueV2: async () => ({ kind: 'invalid' as const }),
       revoke: async () => ({ kind: 'revoked' as const }),
       usage: async () => null,
-      effortStates: async () => ({ routes: [] }),
       effortDetails: async () => null,
     },
   });
@@ -425,7 +421,6 @@ it('allows authenticated recovery and usage reads after a claim has cleared', as
       issueV2: async () => ({ kind: 'invalid' as const }),
       revoke: async () => ({ kind: 'revoked' as const }),
       usage: async ({ jobId }) => (jobId === 'retired' ? null : { version: 1, models: [] }),
-      effortStates: async () => ({ routes: [] }),
       effortDetails: async () => null,
     },
   });
@@ -473,7 +468,6 @@ it.each(['', 'broken route'])(
           issueV2: async () => ({ kind: 'invalid' as const }),
           revoke: async () => ({ kind: 'revoked' as const }),
           usage: async () => null,
-          effortStates: async () => ({ routes: [] }),
           effortDetails: async () => null,
         },
       });

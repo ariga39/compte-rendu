@@ -119,8 +119,6 @@ export const relayProtocolStream = (options: ProtocolStreamOptions): Effect.Effe
       request.signal.removeEventListener('abort', onRequestAbort);
     };
     const effortFinalization = (result: EffortAttemptDetail['result']): EffortFinalization => ({
-      routeId: route.routeId,
-      generation: route.effortGeneration ?? null,
       fallback: null,
       reason: null,
       attempts: [{ attempt: 1, sent: null, reported: reportedEffort, result }],

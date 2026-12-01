@@ -25,7 +25,6 @@ const relay = {
   issueV2: async () => ({ kind: 'invalid' as const }),
   revoke: async () => ({ kind: 'revoked' as const }),
   usage: async () => null,
-  effortStates: async () => ({ routes: [] }),
   effortDetails: async () => null,
 };
 
@@ -283,7 +282,6 @@ it('requires an allowlisted GitHub UID on every model change and preserves the p
       issueV2: async () => ({ kind: 'invalid' }),
       revoke: async () => ({ kind: 'revoked' }),
       usage: async () => null,
-      effortStates: async () => ({ routes: [] }),
       effortDetails: async () => null,
     },
   });
@@ -575,7 +573,6 @@ it('loads and saves concurrency through Settings when the catalog is unavailable
       issueV2: async () => ({ kind: 'invalid' as const }),
       revoke: async () => ({ kind: 'revoked' as const }),
       usage: async () => null,
-      effortStates: async () => ({ routes: [] }),
       effortDetails: async () => null,
     },
   });
@@ -652,6 +649,42 @@ it('loads and saves concurrency through Settings when the catalog is unavailable
         })
       ).status,
     ).toBe(200);
+  } finally {
+    db.close();
+  }
+});
+
+it('retires the shared effort reset endpoint and fallback-state loader fields', async () => {
+  const db = new SqliteD1Database();
+  const app = createApplication({
+    REVIEW_DB: db,
+    WEBHOOK_SECRET: 'test',
+    GITHUB_APP_ID: '1',
+    GITHUB_APP_PRIVATE_KEY: 'test',
+    ALLOWED_INSTALLATION_IDS: '[7]',
+    DASHBOARD_ORIGIN: origin,
+    DASHBOARD_GITHUB_CLIENT_ID: 'Iv23test',
+    DASHBOARD_GITHUB_CLIENT_SECRET: 'test-secret',
+    DASHBOARD_MODEL_EDITOR_IDS: '[42]',
+    INFERENCE_RELAY: relay,
+  });
+  stubGitHub(() => ({ id: 42, login: 'operator' }));
+  try {
+    const { cookie } = await signIn(app);
+    const reset = await app.fetch(
+      new Request(origin + '/api/model-settings/effort-reset', {
+        method: 'POST',
+        headers: { cookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ revision: 0, route: 'model/a' }),
+      }),
+    );
+    expect(reset.status).toBe(404);
+    const read = await app.fetch(
+      new Request(origin + '/api/model-settings', { headers: { cookie } }),
+    );
+    const body = (await read.json()) as Record<string, unknown>;
+    expect(body).not.toHaveProperty('effortStates');
+    expect(body).not.toHaveProperty('effortStateUnavailable');
   } finally {
     db.close();
   }

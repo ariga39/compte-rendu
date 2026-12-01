@@ -217,7 +217,7 @@ validation, grant revocation and confirmed Sandbox cleanup.
 
 ## Thinking effort
 
-Core stores an internal effort snapshot and per-route reset generations. The
+Core stores an internal effort snapshot. The
 public selection may include an `efforts` object that maps a selected route ID to
 an operator-facing effort name:
 
@@ -243,43 +243,25 @@ Saving writes the public selection and an internal frozen snapshot. It freezes
 only the routes that this selection actually executes: the single reviewer, or
 all reviewers plus synthesis when there is more than one reviewer. A different
 configured synthesis route is not frozen or granted for a single-reviewer job.
-Each execution route gets one generation and, when chosen, the name and trusted
-controls from the catalog. Default generation-0 entries without an explicit
-effort are omitted because they carry no instruction; a nonzero generation is
-kept for reset semantics. Admission copies the snapshot into the run's
-`reviewConfiguration` in the same D1 statement that creates the run. Changing or
-removing a catalog option later does not rewrite an existing save or queued job.
-Editor-facing settings show a missing saved name as unavailable and require a
-replacement before the next save.
+Each execution route stores only the chosen name and trusted controls from the
+catalog. Routes without an explicit effort are omitted. Admission copies the
+snapshot into the run's `reviewConfiguration` in the same D1 statement that
+creates the run. Changing or removing a catalog option later does not rewrite an
+existing save or queued job. Editor-facing settings show a missing saved name as
+unavailable and require a replacement before the next save.
 
-`POST /runner-llm/issue-v2` receives the frozen `{routeId, generation, name,
-controls}` entries for the routes the job actually uses, and the relay validates
-them against its trusted history. Entries for routes outside the grant, including
-an unused synthesis route in an older snapshot, are not forwarded. The thawed job
+`POST /runner-llm/issue-v2` receives the frozen `{routeId, name, controls}`
+entries for the routes the job actually uses, and the relay validates them
+against its trusted history. Entries for routes outside the grant, including an
+unused synthesis route in an older snapshot, are not forwarded. A legacy
+explicit entry that still carries a generation remains readable; legacy
+generation-only entries carry no instruction and are dropped. The thawed job
 snapshot and `multi-review.json` retain the frozen selection, including efforts.
 
-### Fallback state and explicit reset
-
-The relay may switch a route to the upstream default after a verified parameter
-rejection. That shared state is keyed by the instance-local route ID and is not
-copied into grants or per-job rows. Settings read it with the relay
-`effortStates()` control call and show **Fallback · using upstream default**, the
-first switch time and the controlled reason next to the selected route.
-
-An explicit reset advances only that route's Core generation. `POST
-/review-configuration/efforts/reset` (dedicated operator token) and the
-dashboard's same-origin, editor-authorized `POST /api/model-settings/effort-reset`
-accept `{revision, route}`. The reset uses the ordinary configuration revision:
-a stale revision returns 409 and does not advance the generation. It applies
-only to runs admitted after the reset; already queued, claimed or running jobs
-keep the generation frozen at their admission. Ordinary configuration saves
-never reset a route.
-
-Core keeps the advanced generation on a later ordinary save, even when that save
-omits effort names. Otherwise a post-reset save could freeze generation 0 again
-and reactivate the older relay marker. Settings hide a relay state whose
-generation is older than the Core snapshot, so a successful reset removes the
-live fallback badge while historical job summaries remain unchanged.
+Shared fallback state and its explicit reset no longer exist. New requests never
+copy a route-level fallback marker. Historical per-request fallback values and
+attempts remain visible in the authorized request details; they are never
+backfilled or synthesized for new rows.
 
 ### Public detail and authorized request details
 
@@ -289,14 +271,11 @@ usage:
 ```json
 {
   "efforts": {
-    "selection": [
-      { "route": "review-provider/deepseek-v4.1-flash", "name": "high", "generation": 0 }
-    ],
+    "selection": [{ "route": "review-provider/deepseek-v4.1-flash", "name": "high" }],
     "summary": [
       {
         "route": "review-provider/deepseek-v4.1-flash",
         "selected": "high",
-        "generation": 0,
         "outcomes": [
           { "kind": "switched", "reason": "upstream rejected reasoning_effort", "requests": 1 }
         ]

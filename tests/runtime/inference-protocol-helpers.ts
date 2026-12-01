@@ -97,7 +97,7 @@ export const issueGrant = async (jobId: string, routes: readonly TestRoute[]) =>
       .run();
   }
   const efforts = routes.flatMap((route) =>
-    route.effort === undefined ? [] : [{ routeId: route.routeId, generation: 0, ...route.effort }],
+    route.effort === undefined ? [] : [{ routeId: route.routeId, ...route.effort }],
   );
   const result = await runtime.INFERENCE.issueV2({
     jobId,

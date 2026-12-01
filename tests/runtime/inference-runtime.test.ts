@@ -17,7 +17,7 @@ import type {
   RevokeGrantResult,
 } from '../../apps/inference-worker/src/grants';
 import type { ModelUsageSummary } from '../../packages/contracts/src';
-import type { EffortJobDetail, EffortRouteState } from '../../packages/contracts/src/effort';
+import type { EffortJobDetail } from '../../packages/contracts/src/effort';
 
 const GRANT_TTL_MS = 4 * REVIEW_ATTEMPT_BUDGET_MS;
 
@@ -28,7 +28,6 @@ interface InferenceBinding {
   issueV2(input: IssueGrantInput): Promise<IssueGrantV2Result>;
   revoke(input: RevokeGrantInput): Promise<RevokeGrantResult>;
   usage(input: { jobId: string }): Promise<ModelUsageSummary | null>;
-  effortStates(): Promise<{ routes: readonly EffortRouteState[] }>;
   effortDetails(input: {
     jobId: string;
     cursor?: string;
@@ -258,7 +257,7 @@ describe('Inference Worker runtime boundaries', () => {
     }
   });
 
-  it('does not stamp shared fallback state into a new request', async () => {
+  it('leaves historical fallback columns unset on a new request', async () => {
     const routeId = 'no/fallback';
     await runtime.RELAY_DB.prepare(
       `INSERT OR REPLACE INTO catalog_routes
@@ -266,12 +265,6 @@ describe('Inference Worker runtime boundaries', () => {
        VALUES (?, 'no-fallback-native', 'review-provider', 'review-alias', 'chat')`,
     )
       .bind(routeId)
-      .run();
-    await runtime.RELAY_DB.prepare(
-      `INSERT OR REPLACE INTO route_effort_state (route_id, generation, fallback_at, reason)
-       VALUES (?, 0, ?, 'historical fallback')`,
-    )
-      .bind(routeId, Date.now())
       .run();
     await control('success');
     try {
@@ -309,13 +302,10 @@ describe('Inference Worker runtime boundaries', () => {
         effort_fallback_at: null,
         effort_fallback_reason: null,
         effort_name: 'high',
-        effort_generation: 0,
+        effort_generation: null,
       });
       await runtime.INFERENCE.revoke({ jobId: 'runtime-no-shared-fallback' });
     } finally {
-      await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-        .bind(routeId)
-        .run();
       await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
         .bind(routeId)
         .run();
@@ -357,7 +347,7 @@ describe('Inference Worker runtime boundaries', () => {
     }
   });
 
-  it('accepts generation-only effort metadata on non-Chat grants but rejects controls', async () => {
+  it('ignores legacy generation-only effort entries and still rejects controls for the wrong profile', async () => {
     const routeId = 'legacy/responses';
     await runtime.RELAY_DB.prepare(
       `INSERT OR REPLACE INTO catalog_routes
@@ -379,6 +369,8 @@ describe('Inference Worker runtime boundaries', () => {
         kind: 'issued',
         descriptors: [{ routeId, profile: 'responses' }],
       });
+      if (issued.kind !== 'issued') throw new Error('grant unavailable');
+      expect(issued.descriptors[0]).not.toHaveProperty('effort');
       await runtime.INFERENCE.revoke({ jobId: 'runtime-nonchat-generation' });
       await expect(
         runtime.INFERENCE.issueV2({
@@ -895,9 +887,6 @@ describe('Inference Worker public streaming', () => {
     )
       .bind(routeId, JSON.stringify([{ name: 'high', controls: { reasoning_effort: 'high' } }]))
       .run();
-    await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-      .bind(routeId)
-      .run();
     await control('success');
     try {
       const issued = await runtime.INFERENCE.issueV2({
@@ -934,14 +923,11 @@ describe('Inference Worker public streaming', () => {
         runtime.INFERENCE.usage({ jobId: 'runtime-effort-paged' }),
       ).resolves.toMatchObject({
         efforts: [
-          { route: routeId, selected: 'high', generation: 0, outcomes: [{ requests: 21 }] },
+          { route: routeId, selected: 'high', generation: null, outcomes: [{ requests: 21 }] },
         ],
       });
       await runtime.INFERENCE.revoke({ jobId: 'runtime-effort-paged' });
     } finally {
-      await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-        .bind(routeId)
-        .run();
       await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
         .bind(routeId)
         .run();
@@ -1015,7 +1001,7 @@ describe('Inference Worker public streaming', () => {
     await runtime.INFERENCE.revoke({ jobId: 'runtime-effort-report' });
   });
 
-  it('keeps best-effort termination for ordinary explicit and shared accounting failures', async () => {
+  it('keeps best-effort termination when completion accounting fails', async () => {
     const routeId = 'fallback/accounting';
     await runtime.RELAY_DB.prepare(
       `INSERT OR REPLACE INTO catalog_routes
@@ -1023,9 +1009,6 @@ describe('Inference Worker public streaming', () => {
        VALUES (?, 'deepseek-v4-flash', 'review-provider', 'review-alias', 'chat', ?)`,
     )
       .bind(routeId, JSON.stringify([{ name: 'high', controls: { reasoning_effort: 'high' } }]))
-      .run();
-    await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-      .bind(routeId)
       .run();
     const installFailure = () =>
       runtime.RELAY_DB.prepare(
@@ -1060,40 +1043,9 @@ describe('Inference Worker public streaming', () => {
       expect(await explicitResponse.text()).toContain('[DONE]');
       await dropFailure();
 
-      await runtime.RELAY_DB.prepare(
-        `INSERT INTO route_effort_state (route_id, generation, fallback_at, reason)
-         VALUES (?, 0, ?, 'upstream rejected reasoning_effort')`,
-      )
-        .bind(routeId, Date.now())
-        .run();
-      const shared = await runtime.INFERENCE.issueV2({
-        jobId: 'runtime-accounting-shared',
-        snapshot: {
-          routes: [routeId],
-          efforts: [
-            {
-              routeId,
-              generation: 0,
-              name: 'high',
-              controls: { reasoning_effort: 'high' },
-            },
-          ],
-        },
-        latestIssueDeadline: (await d1Now()) + 60_000,
-      });
-      if (shared.kind !== 'issued') throw new Error('grant unavailable');
-      await installFailure();
-      const sharedResponse = await request(shared.token, { model: routeId, messages: [] });
-      expect(sharedResponse.status).toBe(200);
-      expect(await sharedResponse.text()).toContain('[DONE]');
-      await dropFailure();
       await runtime.INFERENCE.revoke({ jobId: 'runtime-accounting-explicit' });
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-accounting-shared' });
     } finally {
       await dropFailure();
-      await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-        .bind(routeId)
-        .run();
       await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
         .bind(routeId)
         .run();

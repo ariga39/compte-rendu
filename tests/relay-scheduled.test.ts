@@ -24,7 +24,6 @@ const env = (database: SqliteD1Database): CoreWorkerEnv => ({
     issueV2: async () => ({ kind: 'invalid' }),
     revoke: async () => ({ kind: 'revoked' }),
     usage: async () => null,
-    effortStates: async () => ({ routes: [] }),
     effortDetails: async () => null,
   },
 });

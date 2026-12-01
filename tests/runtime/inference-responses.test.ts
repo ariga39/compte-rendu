@@ -774,7 +774,7 @@ describe('Responses route authentication and native streaming', () => {
           route: 'sol-review',
           status: 'complete',
           selected: 'low',
-          generation: 0,
+          generation: null,
           fallback: null,
           reason: null,
           attempts: [

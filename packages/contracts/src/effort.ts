@@ -70,7 +70,7 @@ export type RouteEfforts = typeof RouteEfforts.Type;
 
 export const FrozenRouteEffort = Schema.Struct({
   routeId: ModelRouteId,
-  generation: Schema.Natural,
+  generation: Schema.optionalKey(Schema.Natural),
   name: Schema.optionalKey(EffortName),
   controls: Schema.optionalKey(RouteEffortControls),
 }).check(
@@ -102,14 +102,6 @@ export const EffortRouteSummary = Schema.Struct({
   ).check(Schema.isMaxLength(4)),
 });
 export type EffortRouteSummary = typeof EffortRouteSummary.Type;
-
-export const EffortRouteState = Schema.Struct({
-  routeId: ModelRouteId,
-  generation: Schema.Natural,
-  fallbackAt: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}T/)),
-  reason: Schema.String.check(Schema.isMaxLength(128)),
-});
-export type EffortRouteState = typeof EffortRouteState.Type;
 
 export const EffortAttemptDetail = Schema.Struct({
   attempt: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2 })),

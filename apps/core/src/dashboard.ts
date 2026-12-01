@@ -163,7 +163,7 @@ const effortSelection = (raw: string | null | undefined) => {
   return (decoded.value.efforts ?? []).map((effort) => ({
     route: effort.routeId,
     name: effort.name ?? null,
-    generation: effort.generation,
+    ...(effort.generation === undefined ? {} : { generation: effort.generation }),
   }));
 };
 

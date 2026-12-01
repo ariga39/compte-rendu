@@ -1,8 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { Effect } from 'effect';
 import type { EffortJobDetail } from '../packages/contracts/src';
 import { createCoreWorker } from './support/core-worker-runtime';
-import { resetReviewEffort } from '../apps/core/src/review-configuration';
 import { createD1ReviewStateStore } from '../apps/core/src/index';
 import { createApplication } from '../apps/dashboard/src/lib/server/application';
 import { SqliteD1Database } from './support/d1-database';
@@ -41,7 +39,6 @@ const environment = (database: SqliteD1Database, overrides: Record<string, unkno
     issueV2: async () => ({ kind: 'invalid' as const }),
     revoke: async () => ({ kind: 'revoked' as const }),
     usage: async () => null,
-    effortStates: async () => ({ routes: [] }),
     effortDetails: async () => null,
     ...overrides,
   },
@@ -73,8 +70,8 @@ it('resolves operator effort names against the trusted catalog without accepting
       .prepare('SELECT effort_snapshot FROM review_configuration WHERE id = 1')
       .get() as { effort_snapshot: string };
     expect(JSON.parse(row.effort_snapshot)).toEqual([
-      { routeId: deepseek, generation: 0, name: 'high', controls: deepseekControls },
-      { routeId: mimo, generation: 0, name: 'off', controls: mimoControls },
+      { routeId: deepseek, name: 'high', controls: deepseekControls },
+      { routeId: mimo, name: 'off', controls: mimoControls },
     ]);
 
     for (const invalid of [
@@ -96,7 +93,7 @@ it('resolves operator effort names against the trusted catalog without accepting
       {
         revision: 1,
         selection,
-        efforts: [{ routeId: deepseek, generation: 0, name: 'high', controls: deepseekControls }],
+        efforts: [{ routeId: deepseek, name: 'high', controls: deepseekControls }],
       },
     ]) {
       expect((await core.handleReviewConfiguration(settingsRequest('PUT', invalid))).status).toBe(
@@ -143,9 +140,7 @@ it('saves a Responses reviewer effort through the existing settings chain', asyn
     const row = database.database
       .prepare('SELECT effort_snapshot FROM review_configuration WHERE id = 1')
       .get() as { effort_snapshot: string };
-    expect(JSON.parse(row.effort_snapshot)).toEqual([
-      { routeId: route, generation: 0, name: 'low', controls },
-    ]);
+    expect(JSON.parse(row.effort_snapshot)).toEqual([{ routeId: route, name: 'low', controls }]);
 
     const cleared = { reviewers: [route], synthesis: route };
     expect(
@@ -169,7 +164,7 @@ it('saves a Responses reviewer effort through the existing settings chain', asyn
   }
 });
 
-it('freezes effort controls and generations at admission and advances only on explicit reset', async () => {
+it('freezes effort controls at admission and clears them on a later save', async () => {
   const database = new SqliteD1Database();
   try {
     const core = createCoreWorker(environment(database));
@@ -191,79 +186,39 @@ it('freezes effort controls and generations at admission and advances only on ex
           trigger: 'automatic',
         },
       });
-    await admit('before-reset', 42, '2026-11-20T00:00:00.000Z');
+    await admit('before-clear', 42, '2026-11-20T00:00:00.000Z');
 
     expect(
       (await core.handleReviewConfiguration(settingsRequest('PUT', { revision: 1, selection })))
         .status,
     ).toBe(200);
-    const unchanged = await store.claimNextJob({
-      jobId: 'job-before-reset',
+    const first = await store.claimNextJob({
+      jobId: 'job-before-clear',
       attempt: 1,
       occurredAt: '2026-11-20T00:01:00.000Z',
     });
-    if (unchanged.kind !== 'claimed') throw new Error('expected the queued review');
-    expect(unchanged.job.reviewConfiguration?.efforts).toEqual([
-      { routeId: deepseek, generation: 0, name: 'high', controls: deepseekControls },
-      { routeId: mimo, generation: 0, name: 'off', controls: mimoControls },
+    if (first.kind !== 'claimed') throw new Error('expected the queued review');
+    expect(first.job.reviewConfiguration?.efforts).toEqual([
+      { routeId: deepseek, name: 'high', controls: deepseekControls },
+      { routeId: mimo, name: 'off', controls: mimoControls },
     ]);
 
-    const stale = await Effect.runPromise(
-      resetReviewEffort(
-        settingsRequest(
-          'POST',
-          { revision: 1, route: deepseek },
-          '/api/model-settings/effort-reset',
-        ),
-        database,
-      ),
-    );
-    expect(stale.status).toBe(409);
-    const reset = await Effect.runPromise(
-      resetReviewEffort(
-        settingsRequest(
-          'POST',
-          { revision: 2, route: deepseek },
-          '/api/model-settings/effort-reset',
-        ),
-        database,
-      ),
-    );
-    expect(reset.status).toBe(200);
-    expect(await reset.json()).toEqual({ revision: 3, selection });
-
-    await admit('after-reset', 43, '2026-11-20T00:02:00.000Z');
-    const after = await store.claimNextJob({
-      jobId: 'job-after-reset',
-      attempt: 1,
-      occurredAt: '2026-11-20T00:03:00.000Z',
-    });
-    if (after.kind !== 'claimed') throw new Error('expected the second review');
-    expect(after.job.reviewConfiguration?.efforts).toEqual([
-      { routeId: deepseek, generation: 1, name: 'high', controls: deepseekControls },
-      { routeId: mimo, generation: 0, name: 'off', controls: mimoControls },
-    ]);
-
-    // An ordinary post-reset save without effort names must keep the advanced
-    // generation instead of freezing 0 and reactivating the old marker.
     const cleared = { reviewers: [deepseek, mimo], synthesis: deepseek };
     expect(
       (
         await core.handleReviewConfiguration(
-          settingsRequest('PUT', { revision: 3, selection: cleared }),
+          settingsRequest('PUT', { revision: 2, selection: cleared }),
         )
       ).status,
     ).toBe(200);
-    await admit('after-cleared-save', 44, '2026-11-20T00:04:00.000Z');
+    await admit('after-clear', 44, '2026-11-20T00:04:00.000Z');
     const clearedClaim = await store.claimNextJob({
-      jobId: 'job-after-cleared-save',
+      jobId: 'job-after-clear',
       attempt: 1,
       occurredAt: '2026-11-20T00:05:00.000Z',
     });
     if (clearedClaim.kind !== 'claimed') throw new Error('expected the cleared review');
-    expect(clearedClaim.job.reviewConfiguration?.efforts).toEqual([
-      { routeId: deepseek, generation: 1 },
-    ]);
+    expect(clearedClaim.job.reviewConfiguration?.efforts).toBeUndefined();
   } finally {
     database.close();
   }
@@ -321,7 +276,6 @@ it('issues the frozen route efforts to the v2 grant', async () => {
         },
         revoke: async () => ({ kind: 'revoked' as const }),
         usage: async () => null,
-        effortStates: async () => ({ routes: [] }),
         effortDetails: async () => null,
       },
     });
@@ -345,8 +299,8 @@ it('issues the frozen route efforts to the v2 grant', async () => {
         snapshot: {
           routes: [deepseek, mimo],
           efforts: [
-            { routeId: deepseek, generation: 0, name: 'high', controls: deepseekControls },
-            { routeId: mimo, generation: 0, name: 'off', controls: mimoControls },
+            { routeId: deepseek, name: 'high', controls: deepseekControls },
+            { routeId: mimo, name: 'off', controls: mimoControls },
           ],
         },
         latestIssueDeadline: expect.any(Number),
@@ -357,7 +311,7 @@ it('issues the frozen route efforts to the v2 grant', async () => {
   }
 });
 
-it('does not freeze an unused synthesis route and drops old ungranted snapshot entries', async () => {
+it('preserves old explicit controls while dropping old ungranted generation-only entries', async () => {
   const database = new SqliteD1Database();
   const v2: unknown[] = [];
   try {
@@ -378,7 +332,7 @@ it('does not freeze an unused synthesis route and drops old ungranted snapshot e
       .prepare('SELECT effort_snapshot FROM review_configuration WHERE id = 1')
       .get() as { effort_snapshot: string };
     expect(JSON.parse(saved.effort_snapshot)).toEqual([
-      { routeId: deepseek, generation: 0, name: 'high', controls: deepseekControls },
+      { routeId: deepseek, name: 'high', controls: deepseekControls },
     ]);
 
     const store = createD1ReviewStateStore(database);
@@ -402,8 +356,8 @@ it('does not freeze an unused synthesis route and drops old ungranted snapshot e
     });
     if (claim.kind !== 'claimed') throw new Error('expected a claim');
 
-    // Simulate a run frozen by a previous build that also stored the unused
-    // synthesis route. It must not become an ungranted control.
+    // Simulate a run frozen by a previous build: the explicit control keeps its
+    // old generation, and an unused synthesis generation-only entry is dropped.
     const frozen = JSON.parse(
       (
         database.database
@@ -411,7 +365,10 @@ it('does not freeze an unused synthesis route and drops old ungranted snapshot e
           .get(admitted.runId) as { review_configuration: string }
       ).review_configuration,
     ) as { efforts: unknown[] };
-    frozen.efforts.push({ routeId: mimo, generation: 0 });
+    frozen.efforts = [
+      { routeId: deepseek, generation: 7, name: 'high', controls: deepseekControls },
+      { routeId: mimo, generation: 0 },
+    ];
     database.database
       .prepare('UPDATE review_runs SET review_configuration = ? WHERE run_id = ?')
       .run(JSON.stringify(frozen), admitted.runId);
@@ -443,7 +400,6 @@ it('does not freeze an unused synthesis route and drops old ungranted snapshot e
         },
         revoke: async () => ({ kind: 'revoked' as const }),
         usage: async () => null,
-        effortStates: async () => ({ routes: [] }),
         effortDetails: async () => null,
       },
     });
@@ -466,7 +422,7 @@ it('does not freeze an unused synthesis route and drops old ungranted snapshot e
         jobId: 'single-job',
         snapshot: {
           routes: [deepseek],
-          efforts: [{ routeId: deepseek, generation: 0, name: 'high', controls: deepseekControls }],
+          efforts: [{ routeId: deepseek, generation: 7, name: 'high', controls: deepseekControls }],
         },
         latestIssueDeadline: expect.any(Number),
       },
@@ -476,7 +432,7 @@ it('does not freeze an unused synthesis route and drops old ungranted snapshot e
   }
 });
 
-it('omits default generation-only entries for a non-Chat reviewer and keeps reset generations', async () => {
+it('issues only explicit effort entries and ignores legacy generation-only entries', async () => {
   const database = new SqliteD1Database();
   const v2: unknown[] = [];
   try {
@@ -507,7 +463,7 @@ it('omits default generation-only entries for a non-Chat reviewer and keeps rese
           trigger: 'automatic',
         },
       });
-    await admit('multi-non-chat', 42, '2026-11-20T00:00:00.000Z');
+    await admit('multi-efforts', 42, '2026-11-20T00:00:00.000Z');
     const first = await store.claimNextJob({
       jobId: 'multi-job',
       attempt: 1,
@@ -528,9 +484,6 @@ it('omits default generation-only entries for a non-Chat reviewer and keeps rese
         }),
         refreshCatalog: async () => {},
         issueV2: async (input) => {
-          // The real relay rejects a generation-only entry on a non-Chat route.
-          if (input.snapshot.efforts?.some((effort) => effort.routeId !== deepseek))
-            return { kind: 'invalid' as const };
           v2.push(input);
           return {
             kind: 'issued' as const,
@@ -552,7 +505,6 @@ it('omits default generation-only entries for a non-Chat reviewer and keeps rese
         },
         revoke: async () => ({ kind: 'revoked' as const }),
         usage: async () => null,
-        effortStates: async () => ({ routes: [] }),
         effortDetails: async () => null,
       },
     });
@@ -573,48 +525,30 @@ it('omits default generation-only entries for a non-Chat reviewer and keeps rese
     expect(v2[0]).toMatchObject({
       snapshot: {
         routes: [deepseek, mimo],
-        efforts: [{ routeId: deepseek, generation: 0, name: 'high', controls: deepseekControls }],
+        efforts: [{ routeId: deepseek, name: 'high', controls: deepseekControls }],
       },
     });
 
     expect(
       (
-        await Effect.runPromise(
-          resetReviewEffort(
-            settingsRequest(
-              'POST',
-              { revision: 1, route: deepseek },
-              '/api/model-settings/effort-reset',
-            ),
-            database,
-          ),
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
         await core.handleReviewConfiguration(
           settingsRequest('PUT', {
-            revision: 2,
+            revision: 1,
             selection: { reviewers: [deepseek, mimo], synthesis: deepseek },
           }),
         )
       ).status,
     ).toBe(200);
-    await admit('multi-non-chat-after-reset', 43, '2026-11-20T00:02:00.000Z');
+    await admit('multi-efforts-cleared', 43, '2026-11-20T00:02:00.000Z');
     const second = await store.claimNextJob({
-      jobId: 'multi-job-reset',
+      jobId: 'multi-job-cleared',
       attempt: 1,
       occurredAt: '2026-11-20T00:03:00.000Z',
     });
     if (second.kind !== 'claimed') throw new Error('expected the second claim');
-    expect((await issue(second.runId, 'multi-job-reset')).status).toBe(201);
-    expect(v2[1]).toMatchObject({
-      snapshot: {
-        routes: [deepseek, mimo],
-        efforts: [{ routeId: deepseek, generation: 1 }],
-      },
-    });
+    expect((await issue(second.runId, 'multi-job-cleared')).status).toBe(201);
+    expect(v2[1]).toMatchObject({ snapshot: { routes: [deepseek, mimo] } });
+    expect((v2[1] as { snapshot: { efforts?: unknown } }).snapshot.efforts).toBeUndefined();
   } finally {
     database.close();
   }
@@ -653,8 +587,8 @@ it('projects the admission effort snapshot and terminal route summary in public 
     expect(await waiting.json()).toMatchObject({
       efforts: {
         selection: [
-          { route: deepseek, name: 'high', generation: 0 },
-          { route: mimo, name: 'off', generation: 0 },
+          { route: deepseek, name: 'high' },
+          { route: mimo, name: 'off' },
         ],
         summary: null,
       },
@@ -730,77 +664,6 @@ const stubGitHub = (profile: Record<string, unknown>) => {
   });
 };
 
-it('hides a relay fallback marker once an explicit reset advances the route generation', async () => {
-  const database = new SqliteD1Database();
-  const app = createApplication({
-    REVIEW_DB: database,
-    GITHUB_APP_ID: '1',
-    GITHUB_APP_PRIVATE_KEY: 'test',
-    WEBHOOK_SECRET: 'test',
-    ALLOWED_INSTALLATION_IDS: '[7]',
-    DASHBOARD_ORIGIN: origin,
-    DASHBOARD_GITHUB_CLIENT_ID: 'Iv23test',
-    DASHBOARD_GITHUB_CLIENT_SECRET: 'test-secret',
-    DASHBOARD_MODEL_EDITOR_IDS: '[42]',
-    INFERENCE_RELAY: {
-      catalog: async () => catalog(),
-      refreshCatalog: async () => {},
-      issueV2: async () => ({ kind: 'invalid' as const }),
-      revoke: async () => ({ kind: 'revoked' as const }),
-      usage: async () => null,
-      effortStates: async () => ({
-        routes: [
-          {
-            routeId: deepseek,
-            generation: 0,
-            fallbackAt: '2026-11-20T00:00:00.000Z',
-            reason: 'upstream rejected reasoning_effort',
-          },
-        ],
-      }),
-      effortDetails: async () => null,
-    },
-  });
-  stubGitHub({ id: 42, login: 'operator' });
-  const core = createCoreWorker(environment(database));
-  try {
-    expect(
-      (await core.handleReviewConfiguration(settingsRequest('PUT', { revision: 0, selection })))
-        .status,
-    ).toBe(200);
-    const unauthorizedReset = await app.fetch(
-      new Request(origin + '/api/model-settings/effort-reset', {
-        method: 'POST',
-        headers: { origin, 'content-type': 'application/json' },
-        body: JSON.stringify({ revision: 1, route: deepseek }),
-      }),
-    );
-    expect(unauthorizedReset.status).toBe(401);
-    const cookie = await signIn(app);
-    const before = await app.fetch(
-      new Request(origin + '/api/model-settings', { headers: { cookie } }),
-    );
-    expect(await before.json()).toMatchObject({
-      effortStates: [{ routeId: deepseek, generation: 0 }],
-    });
-    const reset = await app.fetch(
-      new Request(origin + '/api/model-settings/effort-reset', {
-        method: 'POST',
-        headers: { cookie, origin, 'content-type': 'application/json' },
-        body: JSON.stringify({ revision: 1, route: deepseek }),
-      }),
-    );
-    expect(reset.status).toBe(200);
-    const after = await app.fetch(
-      new Request(origin + '/api/model-settings', { headers: { cookie } }),
-    );
-    expect(await after.json()).toMatchObject({ effortStates: [] });
-  } finally {
-    database.close();
-    vi.unstubAllGlobals();
-  }
-});
-
 it('returns bounded per-request effort details only to the current editor', async () => {
   const database = new SqliteD1Database();
   const asked: { jobId: string; cursor?: string; route?: string }[] = [];
@@ -845,7 +708,6 @@ it('returns bounded per-request effort details only to the current editor', asyn
       issueV2: async () => ({ kind: 'invalid' as const }),
       revoke: async () => ({ kind: 'revoked' as const }),
       usage: async () => null,
-      effortStates: async () => ({ routes: [] }),
       effortDetails: async (input) => {
         asked.push(input);
         return detail;
