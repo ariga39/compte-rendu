@@ -312,7 +312,11 @@ it('issues the frozen route efforts to the v2 grant', async () => {
             kind: 'issued' as const,
             token: 'v2',
             expiresAt: '2030-01-01T00:00:00Z',
-            descriptors: [deepseek, mimo].map((routeId) => ({ routeId, profile: 'chat' as const })),
+            descriptors: [deepseek, mimo].map((routeId) => ({
+              routeId,
+              profile: 'chat' as const,
+              upstreamModel: `${routeId}-native`,
+            })),
           };
         },
         revoke: async () => ({ kind: 'revoked' as const }),
@@ -428,7 +432,13 @@ it('does not freeze an unused synthesis route and drops old ungranted snapshot e
             kind: 'issued' as const,
             token: 'v2',
             expiresAt: '2030-01-01T00:00:00Z',
-            descriptors: [{ routeId: deepseek, profile: 'chat' as const }],
+            descriptors: [
+              {
+                routeId: deepseek,
+                profile: 'chat' as const,
+                upstreamModel: `${deepseek}-native`,
+              },
+            ],
           };
         },
         revoke: async () => ({ kind: 'revoked' as const }),
@@ -527,8 +537,16 @@ it('omits default generation-only entries for a non-Chat reviewer and keeps rese
             token: 'v2',
             expiresAt: '2030-01-01T00:00:00Z',
             descriptors: [
-              { routeId: deepseek, profile: 'chat' as const },
-              { routeId: mimo, profile: 'responses' as const },
+              {
+                routeId: deepseek,
+                profile: 'chat' as const,
+                upstreamModel: `${deepseek}-native`,
+              },
+              {
+                routeId: mimo,
+                profile: 'responses' as const,
+                upstreamModel: `${mimo}-native`,
+              },
             ],
           };
         },

@@ -1,7 +1,12 @@
 import { Schema } from 'effect';
 import { ModelRouteId } from '@compte-rendu/contracts';
 
-export const RouteId = ModelRouteId;
+export const RouteId = ModelRouteId.check(
+  Schema.makeFilter(
+    (routeId) => !routeId.split('/').some((segment) => segment === '.' || segment === '..'),
+    { expected: 'route id without standalone dot segments' },
+  ),
+);
 
 export const ProviderSlug = Schema.Union([
   Schema.Literals(['native:openai']),

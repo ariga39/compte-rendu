@@ -60,8 +60,8 @@ describe('Runner relay control client', () => {
             token: 'job-bearer',
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
             descriptors: [
-              { routeId: 'reviewer-a', profile: 'chat' },
-              { routeId: 'reviewer-b', profile: 'chat' },
+              { routeId: 'reviewer-a', profile: 'chat', upstreamModel: 'reviewer-a-native' },
+              { routeId: 'reviewer-b', profile: 'chat', upstreamModel: 'reviewer-b-native' },
             ],
           }),
         );
@@ -193,7 +193,13 @@ describe('Runner relay control client', () => {
           {
             token: 'schema-token-canary',
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            descriptors: [{ routeId: 'reviewer-a', profile: 'custom-script' }],
+            descriptors: [
+              {
+                routeId: 'reviewer-a',
+                profile: 'custom-script',
+                upstreamModel: 'reviewer-a-native',
+              },
+            ],
           },
           { status: 201 },
         ),
@@ -206,7 +212,13 @@ describe('Runner relay control client', () => {
           {
             token: 'route-set-token-canary',
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            descriptors: [{ routeId: 'other-route-body-canary', profile: 'chat' }],
+            descriptors: [
+              {
+                routeId: 'other-route-body-canary',
+                profile: 'chat',
+                upstreamModel: 'other-native',
+              },
+            ],
           },
           { status: 201 },
         ),
@@ -219,7 +231,9 @@ describe('Runner relay control client', () => {
           JSON.stringify({
             token: 'oversized-token',
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            descriptors: [{ routeId: 'reviewer-a', profile: 'chat' }],
+            descriptors: [
+              { routeId: 'reviewer-a', profile: 'chat', upstreamModel: 'reviewer-a-native' },
+            ],
           }) + ' '.repeat(384 * 1024),
           { status: 201, headers: { 'content-type': 'application/json' } },
         ),
@@ -515,7 +529,9 @@ describe('Runner relay admission and recovery', () => {
             {
               token: 'relay-job-token',
               expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
-              descriptors: [{ routeId: 'reviewer-a', profile: 'chat' }],
+              descriptors: [
+                { routeId: 'reviewer-a', profile: 'chat', upstreamModel: 'reviewer-a-native' },
+              ],
             },
             { status: 201 },
           );
@@ -599,7 +615,9 @@ describe('Runner relay admission and recovery', () => {
             {
               token: 'relay-job-token',
               expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
-              descriptors: [{ routeId: 'reviewer-a', profile: 'chat' }],
+              descriptors: [
+                { routeId: 'reviewer-a', profile: 'chat', upstreamModel: 'reviewer-a-native' },
+              ],
             },
             { status: 201 },
           );

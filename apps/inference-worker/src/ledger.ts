@@ -64,20 +64,15 @@ export const authenticateGrant = async (
   };
 };
 
-export interface RequestAdmission {
-  readonly admitted: boolean;
-  readonly fallbackAt: number | null;
-  readonly fallbackReason: string | null;
-}
-
 export const admitRequest = async (
   database: D1DatabaseLike,
   requestId: string,
   grant: AuthenticatedGrant,
   route: FrozenRoute,
-): Promise<RequestAdmission> => {
-  // One statement both admits the request and reads the shared fallback state
-  // that was committed before admission. Normal requests add no D1 round trip.
+): Promise<boolean> => {
+  // Historical fallback fields stay in the row shape but new requests never
+  // consume or copy shared route_effort_state. One statement admits the request
+  // and freezes only the selected effort name/generation.
   const admitted = await database
     .prepare(
       `WITH clock(now) AS (SELECT ${NOW_MS})
@@ -90,55 +85,18 @@ export const admitRequest = async (
       SELECT ?, g.job_id, ?, NULL, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, now, NULL,
         json_extract(route.value, '$.effort.name'),
         json_extract(route.value, '$.effortGeneration'),
-        s.fallback_at,
-        s.reason
+        NULL,
+        NULL
       FROM grants g, clock, json_each(g.route_mapping) route
-      LEFT JOIN route_effort_state s
-        ON s.route_id = ?
-        AND coalesce(json_extract(route.value, '$.effortGeneration'), 0) <= s.generation
       WHERE g.token_hash = ?
         AND g.revoked_at IS NULL
         AND g.expires_at > clock.now
         AND json_extract(route.value, '$.routeId') = ?
-      LIMIT 1
-      RETURNING effort_fallback_at AS fallbackAt, effort_fallback_reason AS fallbackReason`,
-    )
-    .bind(requestId, route.routeId, route.routeId, grant.tokenHash, route.routeId)
-    .first<{ readonly fallbackAt: number | null; readonly fallbackReason: string | null }>();
-  return admitted === null
-    ? { admitted: false, fallbackAt: null, fallbackReason: null }
-    : {
-        admitted: true,
-        fallbackAt: admitted.fallbackAt,
-        fallbackReason: admitted.fallbackReason,
-      };
-};
-
-export const retryStillAllowed = async (
-  database: D1DatabaseLike,
-  requestId: string,
-  grant: AuthenticatedGrant,
-  route: FrozenRoute,
-): Promise<boolean> => {
-  const row = await database
-    .prepare(
-      `SELECT 1 AS allowed
-      FROM grants g
-      JOIN inference_requests r ON r.job_id = g.job_id
-      WHERE g.token_hash = ?
-        AND g.revoked_at IS NULL
-        AND g.expires_at > ${NOW_MS}
-        AND r.request_id = ?
-        AND r.status = 'pending'
-        AND EXISTS (
-          SELECT 1 FROM json_each(g.route_mapping) route
-          WHERE json_extract(route.value, '$.routeId') = ?
-        )
       LIMIT 1`,
     )
-    .bind(grant.tokenHash, requestId, route.routeId)
-    .first<{ readonly allowed: number }>();
-  return row !== null;
+    .bind(requestId, route.routeId, grant.tokenHash, route.routeId)
+    .run();
+  return admitted.meta.changes === 1;
 };
 
 const usageBindings = (usage: UpstreamUsage): readonly unknown[] => {

@@ -592,7 +592,8 @@ export const createRelayControl = (
         {
           token,
           descriptors:
-            options.descriptors ?? routes.map((routeId) => ({ routeId, profile: 'chat' })),
+            options.descriptors ??
+            routes.map((routeId) => ({ routeId, profile: 'chat', upstreamModel: routeId })),
           expiresAt: new Date(
             Date.now() + (options.issuance === 'short' ? 1000 : 2 * 60 * 60 * 1000),
           ).toISOString(),

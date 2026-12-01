@@ -287,11 +287,13 @@ export const createGrantControl = (database: D1DatabaseLike): InferenceGrantCont
         kind: 'issued',
         token: result.token,
         expiresAt: result.expiresAt,
-        descriptors: result.frozen.map(({ routeId, profile, limit }) => {
+        descriptors: result.frozen.map(({ routeId, profile, upstreamModel, effort, limit }) => {
           const metadata = result.metadata.get(routeId);
           return {
             routeId,
             profile,
+            upstreamModel,
+            ...(effort === undefined ? {} : { effort }),
             ...(limit === undefined ? {} : { limit }),
             ...(metadata === undefined ? {} : { metadata }),
           };

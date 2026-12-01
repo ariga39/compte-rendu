@@ -1273,10 +1273,10 @@ it('publishes only configured protocols from a rich catalog and freezes them in 
     expect(issued.descriptors).toHaveLength(routes.length);
     expect(issued.descriptors).toEqual(
       expect.arrayContaining([
-        { routeId: 'go/both-model', profile: 'chat' },
-        { routeId: 'go/chat-model', profile: 'chat' },
-        { routeId: 'go/mixed-model', profile: 'chat' },
-        { routeId: 'go/responses-model', profile: 'responses' },
+        { routeId: 'go/both-model', profile: 'chat', upstreamModel: 'both-model' },
+        { routeId: 'go/chat-model', profile: 'chat', upstreamModel: 'chat-model' },
+        { routeId: 'go/mixed-model', profile: 'chat', upstreamModel: 'mixed-model' },
+        { routeId: 'go/responses-model', profile: 'responses', upstreamModel: 'responses-model' },
       ]),
     );
     expect(issued.descriptors.every((descriptor) => !('model' in descriptor))).toBe(true);

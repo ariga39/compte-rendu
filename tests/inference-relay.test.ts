@@ -73,7 +73,6 @@ it.each(['disconnect', 'complete'] as const)(
         },
         grant,
         route,
-        body: { model: 'review', messages: [] },
         request: new Request('https://inference.internal/v1/chat/completions', {
           method: 'POST',
         }),
@@ -138,7 +137,6 @@ it('cancels the upstream stream when the downstream cancels during terminal fina
       },
       grant,
       route,
-      body: { model: 'review', messages: [] },
       request: new Request('https://inference.internal/v1/chat/completions', {
         method: 'POST',
       }),
@@ -189,7 +187,6 @@ it('cancels the upstream stream when the local grant expires', async () => {
       },
       grant: { ...grant, expiresAt: Date.now() + 50 },
       route,
-      body: { model: 'review', messages: [] },
       request: new Request('https://inference.internal/v1/chat/completions', {
         method: 'POST',
       }),
@@ -233,7 +230,6 @@ it('rejects an upstream redirect without dispatching its body', async () => {
       },
       grant,
       route,
-      body: { model: 'review', messages: [] },
       request: new Request('https://inference.internal/v1/chat/completions', {
         method: 'POST',
       }),
