@@ -978,6 +978,8 @@ describe('Runner Job HTTP interface', () => {
         '`pre-existing`',
         'start from the incremental change since the prior round',
         'git diff --find-renames <priorCommitOid> <headSha>',
+        'review the full pull-request diff (`mergeBaseSha..headSha`) instead of only the increment',
+        'A `comment` that only flags an owner decision or trade-off is not an incomplete review',
         'Respect settled author responses',
         'name the entry points and files you actually inspected',
       ])
