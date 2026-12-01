@@ -10,6 +10,7 @@ import type { JobExecutionInput } from './job-executor.js';
 import { CleanupRecoveryRequest } from './callback-recovery.js';
 import { type HostedJobRecord, type JobHost } from './hosted-job.js';
 import { runProcess } from './runner-process.js';
+import { createBestEffortLog } from './operational-log.js';
 
 export type {
   RunnerDiagnostic,
@@ -148,6 +149,7 @@ export const createRunner = (options: RunnerOptions = {}) => {
     log,
   } = runtime;
   const authToken = options.authToken ?? process.env.RUNNER_AUTH_TOKEN;
+  const diagnosticsLog = createBestEffortLog(log);
   const claimUrl = options.claimUrl ?? new URL('/runner-claim', callbackUrl).toString();
   const claimFetch = options.claimFetch ?? globalThis.fetch;
   const claimTimeoutMs = options.claimTimeoutMs ?? CLAIM_REQUEST_TIMEOUT_MS;
@@ -160,6 +162,7 @@ export const createRunner = (options: RunnerOptions = {}) => {
   const pendingHandoffs = new Set<string>();
   const stopDuringHandoff = new Set<string>();
   let discoveryBlocked = false;
+  let discoveryFailureLogged = false;
   let closed = false;
   let scheduler: ClaimScheduler;
 
@@ -262,6 +265,17 @@ export const createRunner = (options: RunnerOptions = {}) => {
     if (claimUrl !== undefined && claimUrl.length > 0) scheduler.start();
   };
 
+  const noteDiscoveryFailure = () => {
+    if (discoveryFailureLogged) return;
+    discoveryFailureLogged = true;
+    void diagnosticsLog.record({
+      phase: 'runner',
+      outcome: 'claim',
+      reason: 'runtime-discovery-failed',
+      pollingHalted: true,
+    });
+  };
+
   const scheduleDiscoveryRetry = () => {
     if (closed || discoveryRetryTimer !== undefined) return;
     discoveryRetryTimer = setTimeout(() => {
@@ -280,6 +294,7 @@ export const createRunner = (options: RunnerOptions = {}) => {
       // Discovery failure is not an empty inventory. Keep claims closed and
       // retry rather than treating unknown workers as free capacity.
       discoveryBlocked = true;
+      noteDiscoveryFailure();
       scheduleDiscoveryRetry();
       return;
     }
@@ -320,8 +335,13 @@ export const createRunner = (options: RunnerOptions = {}) => {
       remoteRecords.set(handle.id, current);
     }
     discoveryBlocked = blocked;
-    if (discoveryBlocked) scheduleDiscoveryRetry();
-    else startClaims();
+    if (discoveryBlocked) {
+      noteDiscoveryFailure();
+      scheduleDiscoveryRetry();
+    } else {
+      discoveryFailureLogged = false;
+      startClaims();
+    }
   };
 
   const refreshRemoteJob = async (job: JobHandle): Promise<boolean> => {

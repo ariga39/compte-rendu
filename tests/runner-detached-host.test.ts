@@ -1,4 +1,13 @@
-import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -50,6 +59,41 @@ const recordFor = (runtimeDir: string, id: string): HostedJobRecord => ({
   state: state(id, 'running'),
   cleanupRecoveryPending: false,
 });
+
+const jobInputFor = (id: string): JobExecutionInput => ({
+  ...runnerJobFields,
+  id,
+  runId: `run-${id}`,
+  attempt: 1,
+  repositoryUrl: 'https://github.com/acme/reviewed.git',
+  baseSha,
+  headSha,
+  claimDeadlineAt: Date.now() + 60_000,
+});
+
+const jobHandleFor = (input: JobExecutionInput, evidenceId: string) =>
+  createJobHandle({
+    id: input.id,
+    runId: input.runId,
+    attempt: input.attempt,
+    repositoryName: input.repositoryName,
+    pullRequestNumber: input.pullRequestNumber,
+    baseSha: input.baseSha,
+    headSha: input.headSha,
+    admissionKey: input.id,
+    claimDeadlineAt: input.claimDeadlineAt!,
+    state: {
+      id: input.id,
+      runId: input.runId,
+      attempt: input.attempt,
+      evidenceId,
+      evidence: { id: evidenceId, status: 'pending' },
+      status: 'queued',
+      stage: 'admission',
+      sandbox: { cleanup: 'pending' },
+    },
+    abortRequested: false,
+  });
 
 describe('detached hosted job runtime records', () => {
   it('spawns a detached worker, hands input over stdin, and controls it through its socket', async () => {
@@ -133,6 +177,123 @@ describe('detached hosted job runtime records', () => {
       await rm(runtimeDir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it('treats a blank worker version as unset', async () => {
+    const runtimeDir = await mkdtemp(join(tmpdir(), 'cr-detached-version-'));
+    const host = createDetachedJobHost({
+      runtimeDir,
+      instanceRoot: runtimeDir,
+      workerEntry: fileURLToPath(new URL('./fixtures/hosted-worker-fixture.mjs', import.meta.url)),
+      workerVersion: '   ',
+      controlTimeoutMs: 500,
+      startReadyTimeoutMs: 5_000,
+    });
+    const input = jobInputFor('blank-version-job');
+    let started: HostedJobRecord | undefined;
+    try {
+      const readyRecord = await host.start(
+        input,
+        jobHandleFor(input, '33333333-3333-4333-8333-333333333333'),
+      );
+      if (readyRecord === undefined) throw new Error('worker did not start');
+      started = readyRecord;
+      expect(readyRecord.workerVersion).toBe('dev');
+    } finally {
+      if (started !== undefined) {
+        try {
+          process.kill(started.pid, 'SIGKILL');
+        } catch {
+          // Already exited.
+        }
+      }
+      await rm(runtimeDir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('survives workers that cannot start or exit early without leaving stale records', async () => {
+    const runtimeDir = await mkdtemp(join(tmpdir(), 'cr-detached-broken-'));
+    const exitWorker = fileURLToPath(
+      new URL('./fixtures/hosted-worker-exit-fixture.mjs', import.meta.url),
+    );
+    const normalWorker = fileURLToPath(
+      new URL('./fixtures/hosted-worker-fixture.mjs', import.meta.url),
+    );
+    try {
+      for (const [id, workerEntry, nodePath] of [
+        ['early-exit-job', exitWorker, undefined],
+        ['missing-node-job', normalWorker, join(runtimeDir, 'missing-node')],
+      ] as const) {
+        const host = createDetachedJobHost({
+          runtimeDir,
+          instanceRoot: runtimeDir,
+          workerEntry,
+          ...(nodePath === undefined ? {} : { nodePath }),
+          controlTimeoutMs: 100,
+          startReadyTimeoutMs: 1_000,
+        });
+        const input = jobInputFor(id);
+        await expect(
+          host.start(input, jobHandleFor(input, '44444444-4444-4444-8444-444444444444')),
+        ).rejects.toThrow();
+        expect(await readdir(runtimeDir)).toEqual([]);
+        await expect(host.discover()).resolves.toMatchObject({ records: [], unresolved: 0 });
+      }
+    } finally {
+      await rm(runtimeDir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('keeps a pre-existing path and the host usable when the record write fails', async () => {
+    const runtimeDir = await mkdtemp(join(tmpdir(), 'cr-detached-write-failure-'));
+    const failedId = 'write-failure-job';
+    const recordPath = hostedJobPaths(runtimeDir, failedId).recordPath;
+    await mkdir(recordPath);
+    await writeFile(join(recordPath, 'sentinel'), 'keep', 'utf8');
+    const host = createDetachedJobHost({
+      runtimeDir,
+      instanceRoot: runtimeDir,
+      workerEntry: fileURLToPath(new URL('./fixtures/hosted-worker-fixture.mjs', import.meta.url)),
+      controlTimeoutMs: 500,
+      startReadyTimeoutMs: 5_000,
+    });
+    let started: HostedJobRecord | undefined;
+    try {
+      const failedInput = jobInputFor(failedId);
+      await expect(
+        host.start(failedInput, jobHandleFor(failedInput, '55555555-5555-4555-8555-555555555555')),
+      ).rejects.toThrow();
+      await expect(readFile(join(recordPath, 'sentinel'), 'utf8')).resolves.toBe('keep');
+      await expect(access(hostedJobPaths(runtimeDir, failedId).socketPath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+
+      const nextInput = jobInputFor('write-failure-next-job');
+      const readyRecord = await host.start(
+        nextInput,
+        jobHandleFor(nextInput, '66666666-6666-4666-8666-666666666666'),
+      );
+      if (readyRecord === undefined) throw new Error('worker did not start');
+      started = readyRecord;
+      expect(readyRecord.phase).toBe('ready');
+      await expect(host.cancel(readyRecord)).resolves.toBe('pending');
+      await vi.waitFor(
+        async () => {
+          expect((await host.probe(readyRecord)).record.phase).toBe('terminal');
+        },
+        { timeout: 5_000 },
+      );
+      await host.remove(readyRecord);
+    } finally {
+      if (started !== undefined) {
+        try {
+          process.kill(started.pid, 'SIGKILL');
+        } catch {
+          // Already exited.
+        }
+      }
+      await rm(runtimeDir, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it('keeps the review body out of the inter-process status record', () => {
     const hosted = toHostedJobState({
