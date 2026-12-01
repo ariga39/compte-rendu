@@ -358,8 +358,13 @@ describe('detached hosted job runtime records', () => {
         workerEntry: '/bin/false',
       });
       await expect(host.discover()).rejects.toThrow(/symbolic link/);
-    } finally {
+
       await rm(link, { force: true });
+      await mkdir(link, { recursive: true, mode: 0o700 });
+
+      await expect(host.discover()).resolves.toMatchObject({ records: [], unresolved: 0 });
+    } finally {
+      await rm(link, { recursive: true, force: true });
       await rm(target, { recursive: true, force: true });
     }
   });
