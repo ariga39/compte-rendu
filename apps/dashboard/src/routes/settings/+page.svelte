@@ -194,7 +194,7 @@
   {:else if !data.settings}
     <p>{data.error ?? 'Model settings are temporarily unavailable.'}</p>
   {:else}
-    <p>Changes apply to newly admitted reviews.</p>
+    <p>New reviews use the model selection saved at admission. Runner reads the Architect round threshold when it claims a review, including one already in the queue.</p>
     {#if data.settings.catalogUnavailable}
       <p role="status">The model catalog is unavailable. Runner concurrency and the Architect round threshold can still be changed.</p>
     {:else if data.settings.catalogRefreshFailed}

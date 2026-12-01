@@ -109,7 +109,8 @@ creates a fresh run and Sandbox.
 ### Frozen revision and selection
 
 Core freezes the operator's model selection and revision when admitting a run.
-Configuration changes affect new admissions, not queued or running jobs. The
+When a Runner claims a job, Core supplies the current Architect round threshold.
+A threshold change therefore applies to reviews still in the queue. The
 protected [configuration API](review-configuration.md) stores route IDs, not
 credentials or URLs; `selection: null` restores the installation default. For
 managed inference, Core snapshots `RELAY_DEFAULT_MODEL_ROUTE` as a single-reviewer
