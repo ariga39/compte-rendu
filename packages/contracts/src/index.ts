@@ -677,6 +677,7 @@ export type OperationalLogEvent =
         | 'grant-recovery-failed'
         | 'sandbox-recovery-failed'
         | 'runtime-preflight-failed'
+        | 'runtime-discovery-failed'
         | 'backend-outage';
       readonly status?: number;
       readonly staged?: boolean;

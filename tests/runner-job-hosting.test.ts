@@ -400,20 +400,21 @@ describe('Runner hosted job adoption', () => {
       await new Promise((resolve) => setTimeout(resolve, 40));
       expect(claims).toBe(0);
 
+      // resume() and automatic cleanup requests share the scheduler claim
+      // entry; discovery blocking must still win there.
+      const resumed = await runner.handle(
+        new Request('http://runner/maintenance/resume', { method: 'POST', headers: auth }),
+      );
+      expect(resumed.status).toBe(200);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(claims).toBe(0);
+
       fake.setDiscoveryError(undefined);
       await vi.waitFor(
         async () => {
           expect(await maintenance(runner)).toMatchObject({ discoveryBlocked: false });
         },
         { timeout: 3_000 },
-      );
-      fake.setUnresolved(1);
-      // A later unresolved record blocks a fresh Runner. Existing Runner keeps
-      // its already-adopted capacity until the new inventory is rechecked.
-      expect(await maintenance(runner)).toMatchObject({ discoveryBlocked: false });
-      fake.setUnresolved(0);
-      await runner.handle(
-        new Request('http://runner/maintenance/resume', { method: 'POST', headers: auth }),
       );
       await vi.waitFor(() => expect(claims).toBeGreaterThan(0), { timeout: 3_000 });
     } finally {

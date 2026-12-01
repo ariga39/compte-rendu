@@ -86,6 +86,7 @@ const desiredFromResponse = (response: Response): number | null | undefined => {
 };
 
 export const createClaimScheduler = (deps: ClaimSchedulerDependencies): ClaimScheduler => {
+  let started = false;
   let claiming = false;
   let stagedOutageLogged = false;
   let claimRequestId: string | undefined;
@@ -146,7 +147,7 @@ export const createClaimScheduler = (deps: ClaimSchedulerDependencies): ClaimSch
     if (typeof claimTimer === 'object' && claimTimer !== null) claimTimer.unref?.();
   };
   const begin = (probe: boolean) => {
-    if (deps.isClosed() || claimInFlight !== undefined || claiming) return;
+    if (!started || deps.isClosed() || claimInFlight !== undefined || claiming) return;
     clearClaimTimer();
     if (probe) probeInFlight = true;
     const run = probe ? probeNextJob() : claimNextJob();
@@ -410,7 +411,10 @@ export const createClaimScheduler = (deps: ClaimSchedulerDependencies): ClaimSch
   };
 
   return {
-    start: startNext,
+    start() {
+      started = true;
+      startNext();
+    },
     request: startNext,
     schedule: () => scheduleNext(deps.claimIntervalMs),
     drain() {
@@ -451,6 +455,7 @@ export const createClaimScheduler = (deps: ClaimSchedulerDependencies): ClaimSch
       claimGateFailureLogged = false;
     },
     close() {
+      started = false;
       clearClaimTimer();
       claimInFlightController?.abort();
       forgetStops();

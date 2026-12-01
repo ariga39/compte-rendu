@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn as spawnProcess, type ChildProcess } from 'node:child_process';
 import { request as httpRequest } from 'node:http';
+import { finished } from 'node:stream/promises';
 import { chmod, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -54,8 +55,13 @@ export const writeHostedJobRecord = async (
   record: HostedJobRecord,
 ): Promise<void> => {
   const temporary = `${recordPath}.${randomUUID()}.tmp`;
-  await writeFile(temporary, JSON.stringify(record) + '\n', { mode: 0o600 });
-  await rename(temporary, recordPath);
+  try {
+    await writeFile(temporary, JSON.stringify(record) + '\n', { mode: 0o600 });
+    await rename(temporary, recordPath);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
 };
 
 export const readHostedJobRecord = async (
@@ -177,7 +183,8 @@ export interface DetachedJobHostOptions {
 export const createDetachedJobHost = (options: DetachedJobHostOptions): JobHost => {
   const runtimeDir = options.runtimeDir ?? defaultRunnerRuntimeDir(options.instanceRoot);
   const nodePath = options.nodePath ?? process.execPath;
-  const workerVersion = options.workerVersion ?? process.env.RUNNER_RELEASE_ID?.trim() ?? 'dev';
+  const workerVersion =
+    options.workerVersion?.trim() || process.env.RUNNER_RELEASE_ID?.trim() || 'dev';
   const spawn = options.spawn ?? spawnProcess;
   const startReadyTimeoutMs = options.startReadyTimeoutMs ?? START_READY_TIMEOUT_MS;
   const controlTimeoutMs = options.controlTimeoutMs ?? CONTROL_REQUEST_TIMEOUT_MS;
@@ -269,20 +276,39 @@ export const createDetachedJobHost = (options: DetachedJobHostOptions): JobHost 
     }
   };
 
-  const waitForReady = async (record: HostedJobRecord, child: ChildProcess) => {
+  const removeOwnedSocket = async (socketPath: string) => {
+    await rm(socketPath, { force: true }).catch(() => undefined);
+  };
+
+  const removeOwnedRecord = async (recordPath: string) => {
+    // Only a record this attempt wrote may be unlinked. Never recurse: a
+    // pre-existing directory at this path belongs to someone else.
+    await rm(recordPath, { force: true }).catch(() => undefined);
+  };
+
+  const deliverInput = async (child: ChildProcess, payload: unknown): Promise<void> => {
+    const stdin = child.stdin;
+    if (stdin === null) throw new Error('hosted job worker has no stdin');
+    const written = finished(stdin, { cleanup: true });
+    stdin.end(JSON.stringify(payload));
+    await written;
+  };
+
+  const waitForReady = async (
+    record: HostedJobRecord,
+    exitState: { exited: boolean; error: Error | undefined },
+  ) => {
     const deadline = Date.now() + startReadyTimeoutMs;
-    let latest = record;
-    let exited = false;
-    child.once('exit', () => {
-      exited = true;
-    });
     while (Date.now() < deadline) {
-      const probe = await probeRecord(latest);
-      if (probe.reachable) return probe.record;
+      if (exitState.error !== undefined) throw exitState.error;
+      const probe = await probeRecord(record);
       if (probe.record.phase === 'terminal') return probe.record;
-      if (exited && !probe.processAlive) throw new Error('hosted job worker exited before ready');
+      if (probe.reachable && probe.ready) return probe.record;
+      if (exitState.exited && !probe.processAlive)
+        throw new Error('hosted job worker exited before ready');
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    if (exitState.error !== undefined) throw exitState.error;
     throw new Error('hosted job worker did not become ready');
   };
 
@@ -296,7 +322,20 @@ export const createDetachedJobHost = (options: DetachedJobHostOptions): JobHost 
       env: process.env,
       cwd: options.cwd ?? process.cwd(),
     });
-    if (child.pid === undefined) throw new Error('hosted job worker did not start');
+    const exitState = { exited: false, error: undefined as Error | undefined };
+    // Register both listeners before any await so an immediate spawn failure or
+    // exit cannot surface as an unhandled error and take down the listener.
+    child.once('error', (error) => {
+      exitState.error = error;
+    });
+    child.once('exit', () => {
+      exitState.exited = true;
+    });
+    child.stdin?.on('error', () => undefined);
+    if (child.pid === undefined) {
+      child.stdin?.destroy();
+      throw new Error('hosted job worker did not start');
+    }
     const record: HostedJobRecord = {
       version: 1,
       jobId: input.id,
@@ -316,10 +355,11 @@ export const createDetachedJobHost = (options: DetachedJobHostOptions): JobHost 
       state: toHostedJobState(handle.state),
       cleanupRecoveryPending: false,
     };
-    await writeHostedJobRecord(recordPath, record);
-    child.stdin?.on('error', () => undefined);
-    child.stdin?.end(
-      JSON.stringify({
+    let recordWritten = false;
+    try {
+      await writeHostedJobRecord(recordPath, record);
+      recordWritten = true;
+      await deliverInput(child, {
         version: 1,
         recordPath,
         socketPath,
@@ -328,10 +368,31 @@ export const createDetachedJobHost = (options: DetachedJobHostOptions): JobHost 
         evidenceId: record.evidenceId,
         abortRequested: handle.abortRequested,
         input,
-      }),
-    );
+      });
+    } catch (error) {
+      // The worker cannot have received a complete job without a successful
+      // record write and stdin finish. Close the pipe, stop this unstarted
+      // process and remove only this attempt's record/socket.
+      child.stdin?.destroy();
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // The process may already have exited.
+      }
+      await removeOwnedSocket(socketPath);
+      if (recordWritten) await removeOwnedRecord(recordPath);
+      throw error;
+    }
     child.unref();
-    return waitForReady(record, child);
+    try {
+      return await waitForReady(record, exitState);
+    } catch (error) {
+      if (exitState.exited || !processAlive(child.pid)) {
+        await removeOwnedSocket(socketPath);
+        if (recordWritten) await removeOwnedRecord(recordPath);
+      }
+      throw error;
+    }
   };
 
   const discover: JobHost['discover'] = async () => {
