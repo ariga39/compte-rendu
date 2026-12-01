@@ -86,7 +86,7 @@ A published review records one decision:
 
 The decision is the review's original conclusion at the time it ran, not current merge eligibility. Repository rules and the pull request's own review state decide whether merging is allowed, and a decision can be out of date after a newer revision. A failed review publishes no vote, so its decision shows an em dash. Historical reviews that predate decisions also have no recorded decision and show an em dash; they are never labelled as approvals.
 
-On later non-approval rounds, the review may also include a separate **Architect** disposition: **Continue iterating**, **Merge and track follow-ups**, **Split the pull request**, or **Rewrite or change approach**, with its rationale and smallest next step in the review details. The Architect advises; the review's own decision still determines the GitHub review and remains the primary verdict. A started, failed or skipped Architect stage is not an opinion. Anonymous reviews show the disposition but not its prose.
+On later non-approval rounds, the review may also include a separate **Architect** disposition: **Continue iterating**, **Merge and track follow-ups**, **Split the pull request**, or **Rewrite or change approach**. The dashboard shows the disposition alongside the review decision. The published GitHub review includes the rationale and smallest next step. The Architect advises; the review's own decision still determines the GitHub review and remains the primary verdict. A started, failed or skipped Architect stage is not an opinion.
 
 ## Published, Failed, Superseded and Cancelled
 
