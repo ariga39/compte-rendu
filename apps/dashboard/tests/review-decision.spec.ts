@@ -112,7 +112,7 @@ test('lists keep the primary decision first and add only the Architect dispositi
   expect(text).not.toContain('Smallest next step');
 });
 
-test('the compact list and drawer keep the Architect disposition with its exact advice', async ({
+test('the compact list and drawer show the Architect disposition without the advice text', async ({
   page,
   harness,
   base,
@@ -144,9 +144,7 @@ test('the compact list and drawer keep the Architect disposition with its exact 
   await expect(drawer.locator('[data-testid="detail-architect-disposition"]')).toHaveText(
     'Architect: Split the pull request',
   );
-  await expect(drawer.locator('[data-testid="detail-architect-advice"]')).toHaveText(
-    'The same root cause keeps resurfacing across rounds.\n\nSmallest next step: split the retry handling into its own pull request.',
-  );
+  await expect(drawer).not.toContainText('The same root cause keeps resurfacing across rounds.');
   await expect(
     page.locator(
       '[data-testid="task"][data-run-id="advised-detail"] [data-testid="task-architect-disposition"]',

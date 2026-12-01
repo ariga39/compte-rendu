@@ -27,12 +27,9 @@ The decision records the original review, not current GitHub merge eligibility.
 
 A published review may also carry one Architect disposition (Continue iterating,
 Merge and track follow-ups, Split the pull request or Rewrite or change approach).
-The primary decision remains first and unchanged; the Architect only advises. Lists,
-including the compact list, show the disposition without its prose. Detail shows the
-disposition and the Architect's exact rationale/next step. A started, failed or
-skipped Architect stage records no disposition. The disposition is a fixed label
-and remains visible for an anonymous review; its prose is withheld whenever public
-identity is not disclosed, including after client-side identity expiry.
+Lists and detail show the primary decision followed by the Architect disposition.
+The disposition is a fixed label and remains visible for anonymous reviews.
+A started, failed or skipped Architect stage records no disposition.
 Resource cleanup is in technical details, not a primary count or filter.
 
 Counts come from an aggregate query. Published, failed and cancelled last-24-hour counts use the

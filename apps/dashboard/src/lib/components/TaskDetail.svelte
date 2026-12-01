@@ -549,11 +549,6 @@
       <p class="architect-disposition" data-testid="detail-architect-disposition">
         Architect: <strong>{architectDispositionLabel(view.architectDisposition)}</strong>
       </p>
-      {#if identity && dash.data.detail.architectAdvice}
-        <div class="architect-advice" data-testid="detail-architect-advice">
-          {dash.data.detail.architectAdvice.advice}
-        </div>
-      {/if}
     {/if}
     <p class="muted">
       {#if view.decision}{DECISION_NOTE}
