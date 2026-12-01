@@ -20,6 +20,7 @@ import { issueJobGrant, revokeJobGrant } from './job-grant.js';
 import type { JobHandle } from './job-registry.js';
 import type { LlmServiceClient } from './llm-service-client.js';
 import { runAgentStage } from './agent-runner.js';
+import { runArchitectStage } from './architect-stage.js';
 import { createBestEffortLog } from './operational-log.js';
 import { dedupedRoutes } from './opencode-multi-review.js';
 import type { RunnerFailureCauseValue } from './opencode-config.js';
@@ -215,6 +216,13 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       });
       failure = agentResult.failure;
       executionCause = agentResult.executionCause;
+      // Phase 5b: after the primary stage and while the Sandbox and the job
+      // grant are still live, a non-converging pull request gets a separate
+      // architect disposition. It is best effort and cannot change the primary
+      // result, so any failure degrades to the unchanged review.
+      if (failure === undefined && !job.abortRequested) {
+        await runArchitectStage(job, { commands, evidencePath });
+      }
     } catch {
       failure = { reason: 'agent' };
     } finally {
@@ -341,6 +349,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       job.rootSessionIds = [];
       job.childSessionIds = [];
       job.stageRuns = [];
+      job.primaryReview = undefined;
       handle.resolveDone();
     }
   };

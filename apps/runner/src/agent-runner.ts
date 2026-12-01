@@ -37,7 +37,13 @@ import {
   sessionSucceeded,
   type SessionIdentity,
 } from './opencode-multi-review.js';
-import { reviewCorrectionPrompt, reviewPrompt, reviewerSystemPrompt } from './review-prompt.js';
+import {
+  architectSystemPrompt,
+  reviewCorrectionPrompt,
+  reviewPrompt,
+  reviewerSystemPrompt,
+} from './review-prompt.js';
+import { ARCHITECT_AGENT_ID, applyArchitectAdvice, markStage } from './architect-disposition.js';
 import { reviewSkills } from './review-skill.js';
 
 const SUBMIT_REMINDER_BUDGET_MS = 2 * 60 * 1000;
@@ -66,6 +72,8 @@ export interface SandboxStageOptions {
   readonly agent: string;
   readonly model: string;
   readonly prompt: string;
+  /** Sandbox-visible file to attach to the message instead of inlining it. */
+  readonly inputFile?: string;
   readonly timeoutMs?: number;
   readonly sessionId?: string;
   readonly jsonlFile?: string;
@@ -133,6 +141,7 @@ export const runSandboxStage = async (
             ...(options.sessionId === undefined ? [] : ['--session', options.sessionId]),
             '--agent',
             options.agent,
+            ...(options.inputFile === undefined ? [] : ['--file', options.inputFile]),
             options.prompt,
           ],
           options.port,
@@ -219,12 +228,24 @@ export const runAgentStage = async (
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, 'SKILL.md'), skill.body);
   }
+  // The architect shares the frozen route that already serves this job: the
+  // only reviewer in a direct job, or the synthesis route multi-model jobs
+  // already use. It never needs its own grant route or configuration field.
+  const architectRoute = directExecution ? multiSelection.reviewers[0]! : multiSelection.synthesis;
   const activeOpenCodeConfig = multiReviewConfig({
     selection: multiSelection,
     descriptors,
     serviceBaseUrl: serviceBaseUrl.toString(),
     shellPermissionRules,
     reviewerTask: reviewerSystemPrompt(promptInput),
+    extraAgents: [
+      {
+        name: ARCHITECT_AGENT_ID,
+        description: 'Pull request architect',
+        model: architectRoute,
+        system: architectSystemPrompt(),
+      },
+    ],
   });
   await writeFile(join(configDirectory, 'opencode.json'), activeOpenCodeConfig, { mode: 0o644 });
 
@@ -356,9 +377,13 @@ export const runAgentStage = async (
         try {
           const value: unknown = JSON.parse(exported.stdout);
           normalCompletion = sessionSucceeded(value, sessionId);
-          if (normalCompletion)
-            needsCorrection =
-              extractReviewSubmission(value, submissionIdentity).value === undefined;
+          if (normalCompletion) {
+            const review = extractReviewSubmission(value, submissionIdentity).value;
+            needsCorrection = review === undefined;
+            if (review !== undefined && (job.input.priorNonApproveRounds ?? 0) >= 2) {
+              job.primaryReview = review;
+            }
+          }
         } catch {
           normalCompletion = false;
           needsCorrection = false;
@@ -606,6 +631,13 @@ export const resolveReviewResult = async (
       }
     }
     if (result !== undefined) markPrimaryStageSucceeded(job);
+    // Advice appends to the authoritative validated review, never replaces it,
+    // and a section that would break the publishable contract is dropped.
+    if (result !== undefined) result = applyArchitectAdvice(job, result);
+    else if (
+      job.stageRuns.some((stage) => stage.name === ARCHITECT_AGENT_ID && stage.result !== undefined)
+    )
+      markStage(job, ARCHITECT_AGENT_ID, 'skipped', 'primary-invalid');
     if (result !== undefined && evidenceReady) {
       try {
         await writeFile(join(evidencePath, 'validated-review.md'), result.markdown, {

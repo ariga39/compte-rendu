@@ -233,7 +233,9 @@ export const archiveEvidence = async (input: {
         };
         for (const sessionId of sessionIdsValue) {
           if (!(await exportSession(sessionId))) {
-            complete = false;
+            // An additional stage root is provenance, not a second result gate.
+            // Only the primary review export can make the archive incomplete.
+            if (sessionId === primarySessionId) complete = false;
             continue;
           }
           if (sessionId === primarySessionId) {
@@ -336,10 +338,12 @@ export const archiveEvidence = async (input: {
   }
   if (!(await hasNonemptyFile((file) => file.endsWith('.log')))) complete = false;
   if (
-    [...rootSessionIds, ...childSessionIds].some(
-      (sessionId) => !files.includes(`opencode-export-${sessionId}.json`),
-    )
+    primarySessionId !== undefined &&
+    !files.includes(`opencode-export-${primarySessionId}.json`)
   ) {
+    complete = false;
+  }
+  if (childSessionIds.some((sessionId) => !files.includes(`opencode-export-${sessionId}.json`))) {
     complete = false;
   }
   return { complete, terminal };

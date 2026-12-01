@@ -340,6 +340,7 @@ export interface ReviewLifecycleStore {
   recordDelivery: (input: ReviewDeliveryRecord) => Promise<void>;
   claimStalledPublications(before: string, now: string, limit: number): Promise<readonly string[]>;
   listPriorReviewRunIds(runId: string): Promise<readonly string[]>;
+  countPriorNonApproveRounds(runId: string): Promise<number>;
   recordEvidenceUpload(input: {
     runId: string;
     jobId: string;
@@ -409,6 +410,36 @@ export const createReviewLifecycleStore = (
       .bind(runId)
       .all<{ run_id: string }>();
     return rows.results.map((row) => row.run_id);
+  },
+  // Rounds that published a verdict for this pull request: earlier admissions
+  // that reached `completed` with a recorded decision, counting back only to the
+  // most recent `approve`. A round published without a decision, a failed or
+  // superseded attempt, and another pull request or repository never count.
+  countPriorNonApproveRounds: async (runId) => {
+    const row = await database
+      .prepare(
+        `SELECT COUNT(*) AS total FROM review_runs AS previous
+         JOIN review_runs AS current ON current.run_id = ?
+         WHERE previous.installation_id = current.installation_id
+           AND previous.repository_id = current.repository_id
+           AND previous.pull_request_number = current.pull_request_number
+           AND previous.status = 'completed'
+           AND previous.review_decision IS NOT NULL
+           AND previous.review_decision <> 'approve'
+           AND previous.rowid < current.rowid
+           AND previous.rowid > COALESCE((
+             SELECT MAX(approved.rowid) FROM review_runs AS approved
+             WHERE approved.installation_id = current.installation_id
+               AND approved.repository_id = current.repository_id
+               AND approved.pull_request_number = current.pull_request_number
+               AND approved.status = 'completed'
+               AND approved.review_decision = 'approve'
+               AND approved.rowid < current.rowid
+           ), 0)`,
+      )
+      .bind(runId)
+      .first<{ total: number | string }>();
+    return Number(row?.total ?? 0);
   },
   recordDelivery: async ({
     deliveryId,

@@ -413,6 +413,7 @@ export const finalizeExecution = async (
           model: stage.model,
           ...(stage.sessionId === undefined ? {} : { sessionId: stage.sessionId }),
           status: stage.status,
+          ...(stage.reason === undefined ? {} : { reason: stage.reason }),
         })),
         ...(multiSelection === undefined
           ? {}
