@@ -149,10 +149,51 @@ export type ReviewResult = typeof ReviewResult.Type;
 
 export const ReviewDecision = Schema.Literals(['approve', 'request_changes', 'comment']);
 export type ReviewDecision = typeof ReviewDecision.Type;
+
+/** Fixed Architect dispositions. A stage that did not produce one records nothing. */
+export const ARCHITECT_DISPOSITIONS = [
+  'continue',
+  'merge-with-follow-ups',
+  'split-pull-request',
+  'rewrite',
+] as const;
+export const ArchitectDisposition = Schema.Literals(ARCHITECT_DISPOSITIONS);
+export type ArchitectDisposition = typeof ArchitectDisposition.Type;
+
+/** Published option names, shared by the Runner prompt and the dashboard. */
+export const ARCHITECT_DISPOSITION_LABELS: Readonly<Record<ArchitectDisposition, string>> = {
+  continue: 'Continue iterating',
+  'merge-with-follow-ups': 'Merge and track follow-ups',
+  'split-pull-request': 'Split the pull request',
+  rewrite: 'Rewrite or change approach',
+};
+
+/**
+ * The Architect's parsed rationale and smallest next step. This is the one
+ * authoritative advice shape; public reads reuse it after identity checks.
+ */
+export const ArchitectAdvice = Schema.Struct({
+  disposition: ArchitectDisposition,
+  advice: Schema.NonEmptyString,
+});
+export type ArchitectAdvice = typeof ArchitectAdvice.Type;
+
+/**
+ * The callback carries only the fixed disposition and the length of the advice
+ * suffix already present in `markdown`. Core slices that suffix on successful
+ * publication; the prose is never duplicated on the wire.
+ */
+export const ArchitectAttribution = Schema.Struct({
+  disposition: ArchitectDisposition,
+  adviceLength: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+export type ArchitectAttribution = typeof ArchitectAttribution.Type;
+
 export const StructuredReviewResult = Schema.Struct({
   version: Schema.Literal(2),
   decision: ReviewDecision,
   markdown: ReviewResult,
+  architect: Schema.optionalKey(ArchitectAttribution),
 });
 export type StructuredReviewResult = typeof StructuredReviewResult.Type;
 
@@ -873,6 +914,7 @@ export type PublicProcessing = typeof PublicProcessing.Type;
 
 export const PublicTaskState = Schema.Struct({
   decision: Schema.NullOr(ReviewDecision),
+  architectDisposition: Schema.NullOr(ArchitectDisposition),
   runId: Schema.NonEmptyString,
   status: PublicTaskStatus,
   dispatch: PublicTaskDispatch,
@@ -934,6 +976,8 @@ export const PublicTaskDetail = Schema.Struct({
   usage: Schema.optionalKey(Schema.NullOr(ModelUsageSummary)),
   generatedAt: Schema.NonEmptyString,
   task: PublicTaskState,
+  /** The Architect's prose, withheld whenever public identity is not disclosed. */
+  architectAdvice: Schema.NullOr(ArchitectAdvice),
   milestones: Schema.Array(PublicMilestone),
   processingMilestones: Schema.Array(
     Schema.Struct({

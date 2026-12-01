@@ -62,10 +62,22 @@ for a multi-reviewer roster and the reviewer model for a single-reviewer roster.
 The Architect recommends continuing iteration, merging with follow-ups,
 splitting the PR, or changing approach, with a reason and the smallest next
 step. The job timeline records when the Architect starts. It can use the time
-remaining in the review attempt. Its advice appears after the primary review.
+remaining in the review attempt. Its advice appears after the primary review
+and is always the final suffix before exactly one trailing newline.
 The primary decision still determines the GitHub event. If the optional stage fails or exhausts its budget,
 the validated primary review can still be published. Credential disclosure in
 any stage follows the existing failure path.
+
+The callback does not repeat the advice prose. A successful result may carry only
+the trusted fixed `{ disposition, adviceLength }`; `adviceLength` is the JavaScript
+string-unit length of the rationale/next-step suffix. Core recovers that suffix
+from the validated Markdown and, after successful publication, stores
+`architect_disposition` and `architect_advice` on the run. Both columns stay null
+when the stage did not produce a usable disposition (not started, failed, skipped,
+or an unusable length). Core records the advice only when that length fits the
+published Markdown; otherwise the primary review is still published without
+attribution. Historical rows are backfilled separately from published evidence;
+no result is inferred from a stage marker alone.
 
 ### Correction belongs to the live Sandbox phase
 

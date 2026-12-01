@@ -1,4 +1,8 @@
-import type { ModelRouteDescriptor, ModelUsageSummary } from '@compte-rendu/contracts';
+import type {
+  ArchitectAdvice,
+  ModelRouteDescriptor,
+  ModelUsageSummary,
+} from '@compte-rendu/contracts';
 import type {
   RunnerJobInput,
   RunnerJobResponse as ExecutionJobState,
@@ -65,6 +69,8 @@ export type StageRunRecord = {
   readonly jsonlFile: string;
   readonly stderrFile: string;
   readonly result?: string;
+  /** Present only for a parsed Architect reply. */
+  readonly advice?: ArchitectAdvice;
   readonly status: StageRunStatus;
   /** Why a stage was skipped or failed, when that is known. */
   readonly reason?: string;

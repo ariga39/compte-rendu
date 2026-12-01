@@ -64,6 +64,7 @@ const task = (overrides: Partial<PublicTaskState> = {}): PublicTaskState => ({
   stage: null,
   processing: null,
   decision: null,
+  architectDisposition: null,
   identity: { kind: 'anonymous' },
   receivedAt: NOW,
   claimedAt: null,

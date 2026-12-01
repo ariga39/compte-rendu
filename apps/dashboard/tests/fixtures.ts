@@ -49,7 +49,13 @@ export const detailData = (
   task: PublicTaskState,
   milestones: PublicMilestone[] = [],
   processingMilestones: PublicTaskDetail['processingMilestones'] = [],
-): PublicTaskDetail => ({ generatedAt: NOW, task, milestones, processingMilestones });
+): PublicTaskDetail => ({
+  generatedAt: NOW,
+  task,
+  architectAdvice: null,
+  milestones,
+  processingMilestones,
+});
 
 export const listAndDetails =
   (tasks: PublicTaskState[]): ApiHandler =>

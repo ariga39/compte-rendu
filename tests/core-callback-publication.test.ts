@@ -95,6 +95,132 @@ describe('Core callbacks and publication', () => {
     }
   });
 
+  it('persists Architect advice from the validated callback result', async () => {
+    const database = new SqliteD1Database();
+    const stateStore = createD1ReviewStateStore(database);
+    const claimed = await stateStore.claimReview({
+      deliveryId: 'delivery-architect-advice',
+      job: {
+        repositoryId: 11,
+        pullRequestNumber: 42,
+        installationId: 7,
+        baseSha: eligibleEvent.baseSha,
+        headSha: eligibleEvent.headSha,
+        trigger: 'automatic',
+      },
+      occurredAt: '2026-09-01T00:00:00.000Z',
+    });
+    if (claimed.kind !== 'claimed') throw new Error('architect callback run was not claimed');
+    await claimRunnerJob(stateStore, { runId: claimed.runId, jobId: 'runner-job-1' });
+    const worker = createCoreWorker(
+      {
+        REVIEW_DB: database,
+        GITHUB_APP_ID: '1234567',
+        GITHUB_APP_PRIVATE_KEY: 'test-private-key',
+        EVIDENCE_BUCKET: { put: async () => undefined },
+      },
+      {
+        stateStore,
+        github: {
+          loadReviewTarget: async () => ({ headSha: eligibleEvent.headSha }),
+          findReviewByMarker: async () => undefined,
+          createReview: async ({ payload }) => ({ kind: 'created', review: payload }),
+        },
+      },
+    );
+    const callback = JSON.parse(await successfulCallback(claimed.runId)) as {
+      result: { markdown: string } & Record<string, unknown>;
+    };
+    const advice = 'Replace the retry wrapper with the existing queue primitive.';
+    const markdown =
+      '## Review:\n\nNo defects found.\n\n' +
+      `## Architect disposition\n\n**Rewrite or change approach**\n\n${advice}\n`;
+    callback.result = {
+      ...callback.result,
+      markdown,
+      architect: {
+        disposition: 'rewrite',
+        adviceLength: advice.length,
+      },
+    };
+    try {
+      const response = await worker.handleRunnerCallback(
+        new Request('https://reviews.test/runner-callback', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(callback),
+        }),
+      );
+      expect(response.status).toBe(202);
+      await expect(stateStore.getPublicRun(claimed.runId)).resolves.toMatchObject({
+        decision: 'comment',
+        architectDisposition: 'rewrite',
+        architectAdvice: 'Replace the retry wrapper with the existing queue primitive.',
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('publishes the primary review when the Architect suffix is unusable', async () => {
+    const database = new SqliteD1Database();
+    const stateStore = createD1ReviewStateStore(database);
+    const claimed = await stateStore.claimReview({
+      deliveryId: 'delivery-unusable-architect-suffix',
+      job: {
+        repositoryId: 11,
+        pullRequestNumber: 42,
+        installationId: 7,
+        baseSha: eligibleEvent.baseSha,
+        headSha: eligibleEvent.headSha,
+        trigger: 'automatic',
+      },
+      occurredAt: '2026-09-01T00:00:00.000Z',
+    });
+    if (claimed.kind !== 'claimed') throw new Error('architect callback run was not claimed');
+    await claimRunnerJob(stateStore, { runId: claimed.runId, jobId: 'runner-job-1' });
+    const worker = createCoreWorker(
+      {
+        REVIEW_DB: database,
+        GITHUB_APP_ID: '1234567',
+        GITHUB_APP_PRIVATE_KEY: 'test-private-key',
+        EVIDENCE_BUCKET: { put: async () => undefined },
+      },
+      {
+        stateStore,
+        github: {
+          loadReviewTarget: async () => ({ headSha: eligibleEvent.headSha }),
+          findReviewByMarker: async () => undefined,
+          createReview: async ({ payload }) => ({ kind: 'created', review: payload }),
+        },
+      },
+    );
+    const callback = JSON.parse(await successfulCallback(claimed.runId)) as {
+      result: { markdown: string } & Record<string, unknown>;
+    };
+    callback.result = {
+      ...callback.result,
+      architect: { disposition: 'continue', adviceLength: 10_000 },
+    };
+    try {
+      const response = await worker.handleRunnerCallback(
+        new Request('https://reviews.test/runner-callback', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(callback),
+        }),
+      );
+      expect(response.status).toBe(202);
+      await expect(stateStore.getPublicRun(claimed.runId)).resolves.toMatchObject({
+        decision: 'comment',
+        architectDisposition: null,
+        architectAdvice: null,
+      });
+    } finally {
+      database.close();
+    }
+  });
+
   it('rejects a failed callback when the notification claim errors, then retries once', async () => {
     const database = new SqliteD1Database();
     const stateStore = createD1ReviewStateStore(database);

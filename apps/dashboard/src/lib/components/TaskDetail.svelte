@@ -18,6 +18,7 @@
   import { useOperator, useViewerRefresh } from '#lib/dashboard-operator.ts';
   import {
     absoluteTime,
+    architectDispositionLabel,
     cancellationRequestLabel,
     cleanupLabel,
     cleanupNote,
@@ -544,6 +545,16 @@
         {decisionLabel(view.decision)}
       </span>
     </p>
+    {#if architectDispositionLabel(view.architectDisposition)}
+      <p class="architect-disposition" data-testid="detail-architect-disposition">
+        Architect: <strong>{architectDispositionLabel(view.architectDisposition)}</strong>
+      </p>
+      {#if identity && dash.data.detail.architectAdvice}
+        <div class="architect-advice" data-testid="detail-architect-advice">
+          {dash.data.detail.architectAdvice.advice}
+        </div>
+      {/if}
+    {/if}
     <p class="muted">
       {#if view.decision}{DECISION_NOTE}
       {:else if acceptedForCurrent}No review decision was published.

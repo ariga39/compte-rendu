@@ -1,6 +1,7 @@
 import {
   GitHubSha,
   REVIEW_PROGRESS_STAGES,
+  type ArchitectDisposition,
   type ModelUsageSummary,
   type ReviewDecision,
   type RunnerProgressMilestone,
@@ -27,6 +28,8 @@ export interface PublicRunRow {
   modelUsage?: string | null;
   reviewConfiguration?: string | null;
   decision: ReviewDecision | null;
+  architectDisposition: ArchitectDisposition | null;
+  architectAdvice?: string | null;
   runId: string;
   status: PublicRunStatusValue;
   installationId: number;
@@ -134,6 +137,8 @@ export interface PublicRunDbRow {
   head_sha: string | null;
   base_ref: string | null;
   head_ref: string | null;
+  architect_disposition: ArchitectDisposition | null;
+  architect_advice?: string | null;
   created_at: string;
   claimed_at: string | null;
   terminal_at: string | null;
@@ -163,6 +168,8 @@ export const mapPublicRun = (row: PublicRunDbRow): PublicRunRow => ({
   modelUsage: row.model_usage,
   reviewConfiguration: row.review_configuration ?? null,
   decision: row.review_decision,
+  architectDisposition: row.architect_disposition,
+  ...(row.architect_advice === undefined ? {} : { architectAdvice: row.architect_advice }),
   runId: row.run_id,
   status: row.status,
   installationId: row.installation_id,
@@ -235,7 +242,7 @@ export const queueBlockReasonColumn = (
 export const publicRunColumns = (expiredBefore: string) => `
   r.run_id, r.status, r.installation_id, r.repository_id, r.pull_request_number,
   r.base_sha, r.head_sha, r.base_ref, r.head_ref, r.review_decision,
-  r.review_configuration,
+  r.architect_disposition, r.review_configuration,
   r.created_at, r.claimed_at, r.terminal_at, r.result_received_at, r.publication_started_at, r.runner_job_id, r.failure_phase, r.failure_reason, r.failure_http_status,
   r.runner_cleanup_status, ${queueBlockReasonColumn(expiredBefore)},
   r.progress_stage, r.progress_received_at, r.progress_milestones,
@@ -580,7 +587,7 @@ export const createDashboardMetadataStore = (database: D1DatabaseLike): Dashboar
     const expiredBefore = claimExpiryCutoff(new Date().toISOString());
     const row = await database
       .prepare(
-        `SELECT ${publicRunColumns(expiredBefore)}, r.model_usage ${publicRunFrom} WHERE r.run_id = ?`,
+        `SELECT ${publicRunColumns(expiredBefore)}, r.model_usage, r.architect_advice ${publicRunFrom} WHERE r.run_id = ?`,
       )
       .bind(runId)
       .first<PublicRunDbRow>();

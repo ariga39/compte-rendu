@@ -24,6 +24,15 @@ UI labels are Queued, In progress, Published, Failed, Superseded and Cancelled. 
 means Core recorded publication, not a successful model exit. Decision is separate:
 Approve, Request changes or Comment; unknown historical decisions show an em dash.
 The decision records the original review, not current GitHub merge eligibility.
+
+A published review may also carry one Architect disposition (Continue iterating,
+Merge and track follow-ups, Split the pull request or Rewrite or change approach).
+The primary decision remains first and unchanged; the Architect only advises. Lists,
+including the compact list, show the disposition without its prose. Detail shows the
+disposition and the Architect's exact rationale/next step. A started, failed or
+skipped Architect stage records no disposition. The disposition is a fixed label
+and remains visible for an anonymous review; its prose is withheld whenever public
+identity is not disclosed, including after client-side identity expiry.
 Resource cleanup is in technical details, not a primary count or filter.
 
 Counts come from an aggregate query. Published, failed and cancelled last-24-hour counts use the
@@ -79,14 +88,15 @@ Product status remains `scheduled | completed | failed | superseded | cancelled`
 facts describe assignment, execution stage, Core processing, decision and cleanup.
 Core owns product state; Runner observations do not overwrite it.
 
-| Recorded data                                  | Meaning                                                     |
-| ---------------------------------------------- | ----------------------------------------------------------- |
-| `created_at`, `claimed_at`, `terminal_at`      | Admission, first assignment and first product terminal time |
-| Progress sequence/stage/receipt/milestones     | Latest accepted snapshot for the exact run/job/attempt      |
-| `result_received_at`, `publication_started_at` | Core processing transitions                                 |
-| Failure phase/reason                           | Bounded categories, never raw exception text                |
-| Cleanup                                        | Pending, destroyed or failed; historical null means unknown |
-| Branch and visibility snapshots                | Admission-time facts, not later inferred history            |
+| Recorded data                                  | Meaning                                                                  |
+| ---------------------------------------------- | ------------------------------------------------------------------------ |
+| `created_at`, `claimed_at`, `terminal_at`      | Admission, first assignment and first product terminal time              |
+| Progress sequence/stage/receipt/milestones     | Latest accepted snapshot for the exact run/job/attempt                   |
+| `result_received_at`, `publication_started_at` | Core processing transitions                                              |
+| Failure phase/reason                           | Bounded categories, never raw exception text                             |
+| Architect disposition/advice                   | Optional actual advice from a successful Architect stage; null otherwise |
+| Cleanup                                        | Pending, destroyed or failed; historical null means unknown              |
+| Branch and visibility snapshots                | Admission-time facts, not later inferred history                         |
 
 Stage labels map `checkout` → Fetching code, `sandbox` → Preparing environment,
 `agent` → Reviewing, `architect` → Architect reviewing, `evidence` → Saving run

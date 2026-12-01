@@ -1,6 +1,7 @@
 import {
   DEFAULT_ARCHITECT_ROUND_THRESHOLD,
   ReviewConfiguration,
+  type ArchitectAdvice,
   type ReviewDecision,
 } from '@compte-rendu/contracts';
 import { Schema } from 'effect';
@@ -380,6 +381,7 @@ export interface ReviewLifecycleStore {
     runId: string;
     occurredAt: string;
     decision?: import('@compte-rendu/contracts').ReviewDecision;
+    architect?: ArchitectAdvice;
   }): Promise<boolean>;
   recordResultReceived(input: {
     runId: string;
@@ -1152,14 +1154,23 @@ export const createReviewLifecycleStore = (
     return results[0]?.meta.changes === 1;
   },
 
-  completeRunPublication: async ({ runId, occurredAt, decision }) => {
+  completeRunPublication: async ({ runId, occurredAt, decision, architect }) => {
     const results = await database.batch([
       database
         .prepare(
-          `UPDATE review_runs SET status = 'completed', updated_at = ?, terminal_at = COALESCE(terminal_at, ?), review_decision = COALESCE(review_decision, ?)
+          `UPDATE review_runs SET status = 'completed', updated_at = ?, terminal_at = COALESCE(terminal_at, ?), review_decision = COALESCE(review_decision, ?),
+             architect_disposition = COALESCE(architect_disposition, ?),
+             architect_advice = COALESCE(architect_advice, ?)
            WHERE run_id = ? AND status = 'scheduled'`,
         )
-        .bind(occurredAt, occurredAt, decision ?? null, runId),
+        .bind(
+          occurredAt,
+          occurredAt,
+          decision ?? null,
+          architect?.disposition ?? null,
+          architect?.advice ?? null,
+          runId,
+        ),
       database
         .prepare(
           `UPDATE deliveries SET status = 'completed', updated_at = ?

@@ -25,6 +25,7 @@ export const publicTask = (
   stage: null,
   processing: null,
   decision: null,
+  architectDisposition: null,
   identity: publicIdentity(),
   receivedAt: '2026-10-16T12:00:00.000Z',
   claimedAt: null,
