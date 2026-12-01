@@ -628,6 +628,48 @@ describe('Inference Worker public streaming', () => {
     expect(body.stream).toBe(true);
   });
 
+  it('forwards an oversized inline local image on a Chat route', async () => {
+    await control('success');
+    const token = await issue('runtime-chat-inline-image', ['deepseek-review']);
+    const image = `data:image/png;base64,${'A'.repeat(16 * 1024 * 1024)}`;
+    const messages = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Review this image' },
+          { type: 'image_url', image_url: { url: image, detail: 'high' } },
+        ],
+      },
+    ];
+
+    const response = await request(token, { model: 'deepseek-review', messages });
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const [upstream] = (await upstreamState()).requests;
+    expect(upstream!.body.length).toBeGreaterThan(16 * 1024 * 1024);
+    expect((JSON.parse(upstream!.body) as { messages: unknown }).messages).toEqual(messages);
+    await runtime.INFERENCE.revoke({ jobId: 'runtime-chat-inline-image' });
+  }, 30_000);
+
+  it('keeps malformed JSON rejected without calling upstream', async () => {
+    await control('success');
+    const token = await issue('runtime-malformed-json', ['deepseek-review']);
+    const response = await runtime.INFERENCE.fetch(
+      new Request('https://inference.internal/v1/chat/completions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: '{"model":"deepseek-review",',
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: { message: 'invalid request' },
+    });
+    expect((await upstreamState()).requests).toHaveLength(0);
+  });
+
   it('round-trips UTF-8 split inside a code point across upstream chunks', async () => {
     await control('utf8-split');
     const token = await issue('runtime-utf8', ['deepseek-review']);

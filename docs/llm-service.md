@@ -231,23 +231,27 @@ The complete stream has no cumulative byte cap.
 
 Responses routes use
 `POST /v1/responses` with foreground streaming, local function tools and
-`store: false`. The relay accepts inline tool results and encrypted reasoning
-replay. It rejects hosted tools, remote references and cross-protocol calls.
-Only `response.completed` with a completed response and a durable usage update
-ends the stream successfully. Incomplete or failed turns keep partial usage.
-Responses terminal events are capped at 4 MiB; larger events fail the turn.
+`store: false`. The relay accepts inline tool results, including inline images,
+and encrypted reasoning replay. It rejects hosted tools, remote references and
+cross-protocol calls. Only `response.completed` with a completed response and a
+durable usage update ends the stream successfully. Incomplete or failed turns
+keep partial usage. Responses terminal events are capped at 4 MiB; larger
+events fail the turn.
 
 Both protocols validate only the security boundary: the grant-bound model and
-route, local function tools and tool selection, request size, and accepted
-content shapes. Message content accepts only local text and refusal parts;
-Responses input items are limited to local message text/refusal, function calls,
-function results and encrypted reasoning. Any image or other media part,
-including an inline `data:` URL, is rejected. Hosted tools, remote media or file
-references, prior provider-stored audio references and server-side state are also
-rejected. Other optional provider fields, including output settings such as Chat
-`modalities` and `audio`, are forwarded unchanged; bounding inputs does not
-narrow output configuration. The relay still forces the frozen model,
-`store: false` and `stream: true`.
+route, local function tools and tool selection, and accepted content shapes. The
+relay does not impose its own request-size cap; platform and provider limits
+still apply. Message content accepts local text and refusal parts plus inline
+images in the protocol's native shape. Chat images use
+`image_url: { url: "data:image/..." }`; Responses images use an `input_image`
+part with a `data:image/...` `image_url` string, including inside a local tool
+output. Responses input items are otherwise limited to local message
+text/refusal, function calls, function results and encrypted reasoning. Remote
+image URLs, hosted tools, remote media or file references, prior provider-stored
+audio references and server-side state are rejected. Other optional provider
+fields, including output settings such as Chat `modalities` and `audio`, are
+forwarded unchanged; this forwarding does not narrow output configuration. The
+relay still forces the frozen model, `store: false` and `stream: true`.
 
 The former Messages (`POST /v1/messages`) and Gemini
 (`POST /v1beta/models/<handle>:streamGenerateContent`) wire protocols are

@@ -4,7 +4,6 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Effect, Option, Schema } from 'effect';
 import {
   ModelRouteId,
-  readBoundedRequestBody,
   type EffortJobDetail,
   type ModelProfile,
   type ModelUsageSummary,
@@ -31,7 +30,6 @@ import { protocolForRequest } from './protocols.ts';
 import { relayResponses, responsesUpstreamBody, validateResponsesBody } from './responses.ts';
 import type { FrozenRoute } from './routes.ts';
 
-const INFERENCE_MAX_BYTES = 16 * 1024 * 1024;
 const GatewayIdentity = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const UsageInput = Schema.Struct({ jobId: Schema.NonEmptyString });
 const CatalogInput = Schema.Struct({
@@ -100,11 +98,9 @@ export class InferenceWorker extends WorkerEntrypoint<InferenceWorkerEnv> {
     const gateway = gatewayConfig(this.env);
     if (gateway === null) return error(503, 'service unavailable');
 
-    const bounded = await readBoundedRequestBody(request, INFERENCE_MAX_BYTES);
-    if (bounded.kind === 'too-large') return error(413, 'request too large');
     let raw: unknown;
     try {
-      raw = JSON.parse(bounded.text) as unknown;
+      raw = JSON.parse(await request.text()) as unknown;
     } catch {
       return error(400, 'invalid request');
     }
