@@ -19,7 +19,7 @@ import {
   hasAnyKey,
   isFunctionRef,
   isFunctionTool,
-  isLocalInputTextPart,
+  isLocalInputContentPart,
   isLocalResponsesContentPart,
   isLocalToolChoice,
   isNonEmptyString,
@@ -63,7 +63,7 @@ const isInputItem = (item: unknown): boolean => {
       return (
         isNonEmptyString(item.call_id) &&
         (typeof item.output === 'string' ||
-          (Array.isArray(item.output) && item.output.every(isLocalInputTextPart)))
+          (Array.isArray(item.output) && item.output.every(isLocalInputContentPart)))
       );
     case 'reasoning':
       return (

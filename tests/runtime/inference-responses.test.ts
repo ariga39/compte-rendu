@@ -457,6 +457,31 @@ describe('Responses route authentication and native streaming', () => {
     );
   });
 
+  it('forwards an oversized inline local tool image on a Responses route', async () => {
+    await control('responses-success');
+    const token = await issueGrant('responses-inline-image', [questions.responses]);
+    const image = `data:image/png;base64,${'B'.repeat(16 * 1024 * 1024)}`;
+    const input = [
+      { role: 'user', content: [{ type: 'input_text', text: 'Review this image' }] },
+      {
+        type: 'function_call_output',
+        call_id: 'call_1',
+        output: [
+          { type: 'input_text', text: 'read result' },
+          { type: 'input_image', image_url: image, detail: 'high' },
+        ],
+      },
+    ];
+
+    const response = await post(token, '/v1/responses', { ...responsesBody(), input });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('event: response.completed');
+
+    const upstream = (await upstreamState()).requests[0]!;
+    expect(upstream.body.length).toBeGreaterThan(16 * 1024 * 1024);
+    expect((JSON.parse(upstream.body) as { input: unknown }).input).toEqual(input);
+  }, 30_000);
+
   it('accepts inline output-message and reasoning replay shapes from a second tool turn', async () => {
     await control('responses-success');
     const token = await issueGrant('responses-replay-shapes', [questions.responses]);
