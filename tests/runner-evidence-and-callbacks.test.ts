@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createRunner,
@@ -115,6 +115,47 @@ describe('Runner Job HTTP interface', () => {
     });
     expect(upload.evidence).not.toHaveProperty('files');
   });
+  it('redacts additional stage logs and fails closed when they echo a credential', async () => {
+    const evidenceRoot = await mkdtemp(`${tmpdir()}/compte-rendu-stage-redaction-`);
+    const repositoryReadToken = 'stage-read-secret';
+    try {
+      const result = await runAgentScenario({
+        runId: 'run-stage-credential',
+        output: finalMarkdownJsonl(),
+        evidenceRoot,
+        repositoryReadToken,
+        onProcess: async (args, options) => {
+          if (
+            args[0] === 'exec' &&
+            args.includes('--agent') &&
+            options.stdoutFilePath !== undefined
+          ) {
+            await writeFile(
+              join(dirname(options.stdoutFilePath), 'stage-architect.jsonl'),
+              `{"credential":"${repositoryReadToken}"}\n`,
+              { mode: 0o600 },
+            );
+          }
+        },
+      });
+
+      expect(result.terminal).toMatchObject({
+        status: 'failed',
+        failure: { reason: 'evidence' },
+        evidence: { status: 'incomplete' },
+        sandbox: { cleanup: 'destroyed' },
+      });
+      const stageLog = await readFile(
+        join(evidenceRoot, result.terminal.evidenceId as string, 'stage-architect.jsonl'),
+        'utf8',
+      );
+      expect(stageLog).toContain('[redacted]');
+      expect(stageLog).not.toContain(repositoryReadToken);
+    } finally {
+      await rm(evidenceRoot, { recursive: true, force: true });
+    }
+  });
+
   it('retries a transient callback failure with bounded backoff while retaining local evidence', async () => {
     const callbackRequests: Request[] = [];
     const result = await runAgentScenario({

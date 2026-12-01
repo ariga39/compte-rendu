@@ -45,6 +45,28 @@ export type RunnerMultiReviewEvidence = {
   readonly synthesis: ReviewSubmission;
 };
 
+export type StageRunStatus = 'succeeded' | 'failed' | 'aborted' | 'skipped';
+
+/**
+ * Provenance for one OpenCode stage run inside the shared Sandbox. The main
+ * review stage keeps the existing `opencode.jsonl`/`opencode.stderr` files;
+ * additional stages own `stage-<name>.*`. A stage never implies another
+ * publication: the primary review alone supplies the callback result.
+ */
+export type StageRunRecord = {
+  readonly name: string;
+  readonly agent: string;
+  readonly model: string;
+  readonly sessionId?: string;
+  readonly jsonlFile: string;
+  readonly stderrFile: string;
+  readonly result?: string;
+  readonly status: StageRunStatus;
+  readonly credentialObserved: boolean;
+  readonly stdout: string;
+  readonly stderr: string;
+};
+
 /**
  * Execution-scoped state for one admitted job. It never outlives the job:
  * sandboxes, child processes, token leases, grants and host directories are
@@ -62,7 +84,14 @@ export interface ExecutionJob {
   sandboxAttempted: boolean;
   sandboxCreated: boolean;
   hostCleanupConfirmed?: boolean;
-  sessionIds: string[];
+  /** Authoritative root session of the primary review, when it produced one. */
+  primarySessionId?: string;
+  /** Every top-level root returned by `opencode session list --standalone`. */
+  rootSessionIds: string[];
+  /** Child sessions enumerated under the primary review root. */
+  childSessionIds: string[];
+  /** Per-stage execution observations, including the primary review stage. */
+  stageRuns: StageRunRecord[];
   multiReview?: RunnerMultiReviewEvidence;
   sandbox?: JobSandbox;
   checkoutRoot?: string;

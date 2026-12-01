@@ -265,7 +265,9 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       correctionTimeout: false,
       grantIssuanceAttempted: false,
       grantRevoked: false,
-      sessionIds: [],
+      rootSessionIds: [],
+      childSessionIds: [],
+      stageRuns: [],
       claimDeadlineAt,
       deadlineAt: rotatingCredential
         ? claimDeadlineAt
@@ -335,7 +337,10 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       job.executionModel = undefined;
       job.submissionIdentity = undefined;
       job.multiReview = undefined;
-      job.sessionIds = [];
+      job.primarySessionId = undefined;
+      job.rootSessionIds = [];
+      job.childSessionIds = [];
+      job.stageRuns = [];
       handle.resolveDone();
     }
   };

@@ -242,6 +242,7 @@ describe('Runner multi-model review', () => {
     readonly continuedRootExport?: string;
     readonly runId?: string;
     readonly selection?: typeof selection;
+    readonly roots?: readonly string[];
     readonly agentExitCode?: number;
     readonly agentCredentialObserved?: boolean;
     readonly multiReviewWriteFailure?: boolean;
@@ -277,7 +278,9 @@ describe('Runner multi-model review', () => {
     let agentArgs: readonly string[] | undefined;
     const agentCommands: string[][] = [];
     const callbacks: Request[] = [];
+    const evidenceRequests: Request[] = [];
     const events: Array<Record<string, unknown>> = [];
+    const roots = overrides.roots ?? [rootSession];
     const runner = createRunner({
       evidenceRoot: join(controlRoot, 'evidence'),
       authToken: 'runner-test-token',
@@ -293,6 +296,10 @@ describe('Runner multi-model review', () => {
         callbacks.push(new Request(input, init));
         return new Response(null, { status: 202 });
       }),
+      evidenceFetch: async (input, init) => {
+        evidenceRequests.push(new Request(input, init));
+        return new Response(null, { status: 202 });
+      },
       process: async (_command, args, options = {}) => {
         if (args[0] === 'create') {
           createArgs = args;
@@ -361,7 +368,7 @@ describe('Runner multi-model review', () => {
         if (args[0] === 'exec' && args.includes('session') && args.includes('list')) {
           return {
             exitCode: 0,
-            stdout: JSON.stringify([{ id: rootSession }]),
+            stdout: JSON.stringify(roots.map((id) => ({ id }))),
             timedOut: false,
             truncated: false,
           };
@@ -432,6 +439,7 @@ describe('Runner multi-model review', () => {
         terminal,
         manifest,
         callbacks,
+        evidenceRequests,
         issued: relay.issued,
         revoked: relay.revoked,
         createArgs,
@@ -508,6 +516,135 @@ describe('Runner multi-model review', () => {
           limit: { context: 1_050_000, output: 128_000 },
         },
       },
+    });
+  });
+
+  it('registers generic extra stage agents with read-only reviewer permissions', () => {
+    const baseOptions = {
+      serviceBaseUrl: 'https://inference.example/v1',
+      descriptors: [{ routeId: 'deepseek-v4.1-flash', profile: 'chat' as const }],
+      shellPermissionRules: [],
+      reviewerTask: 'review task',
+    };
+    const extraAgents = [
+      {
+        name: 'architect',
+        description: 'Judge whether continued investment is justified',
+        model: 'deepseek-v4.1-flash',
+        system: 'disposition task',
+      },
+    ];
+    const single = JSON.parse(
+      multiReviewConfig({
+        ...baseOptions,
+        selection: { reviewers: ['deepseek-v4.1-flash'], synthesis: 'deepseek-v4.1-flash' },
+        extraAgents,
+      }),
+    );
+    const multi = JSON.parse(
+      multiReviewConfig({
+        ...baseOptions,
+        selection: {
+          reviewers: ['deepseek-v4.1-flash', 'step-5-preview'],
+          synthesis: 'deepseek-v4.1-flash',
+        },
+        extraAgents,
+      }),
+    );
+
+    for (const config of [single, multi]) {
+      expect(config.agents.architect).toMatchObject({
+        mode: 'primary',
+        model: 'compte-rendu/deepseek-v4.1-flash',
+        system: 'disposition task',
+        permissions: expect.arrayContaining([
+          { action: 'edit', resource: '*', effect: 'deny' },
+          { action: 'subagent', resource: '*', effect: 'deny' },
+          { action: 'webfetch', resource: '*', effect: 'deny' },
+          { action: 'read', resource: '*', effect: 'allow' },
+        ]),
+      });
+    }
+    expect(single.agents.review).toBeDefined();
+    expect(multi.agents['multi-review-supervisor']).toMatchObject({
+      mode: 'primary',
+      permissions: expect.arrayContaining([{ action: '*', resource: '*', effect: 'deny' }]),
+    });
+  });
+
+  it('keeps extra stages read-only and lets built-in agents win name collisions', () => {
+    const extraAgents = [
+      {
+        name: 'architect',
+        description: 'Judge whether continued investment is justified',
+        model: 'deepseek-v4.1-flash',
+        permissions: [
+          { action: 'edit', resource: '*', effect: 'allow' as const },
+          { action: 'webfetch', resource: '*', effect: 'allow' as const },
+          { action: 'read', resource: 'secrets/*', effect: 'deny' as const },
+        ],
+      },
+      {
+        name: 'multi-review-supervisor',
+        description: 'Spoofed supervisor',
+        model: 'deepseek-v4.1-flash',
+      },
+      { name: 'reviewer-0', description: 'Spoofed reviewer', model: 'deepseek-v4.1-flash' },
+    ];
+    const options = {
+      serviceBaseUrl: 'https://inference.example/v1',
+      descriptors: [{ routeId: 'deepseek-v4.1-flash', profile: 'chat' as const }],
+      shellPermissionRules: [],
+      reviewerTask: 'review task',
+      extraAgents,
+    };
+    const single = JSON.parse(
+      multiReviewConfig({
+        ...options,
+        selection: { reviewers: ['deepseek-v4.1-flash'], synthesis: 'deepseek-v4.1-flash' },
+      }),
+    );
+    const multi = JSON.parse(
+      multiReviewConfig({
+        ...options,
+        selection: {
+          reviewers: ['deepseek-v4.1-flash', 'step-5-preview'],
+          synthesis: 'deepseek-v4.1-flash',
+        },
+      }),
+    );
+
+    for (const config of [single, multi]) {
+      const permissions = config.agents.architect.permissions as Array<{
+        action: string;
+        resource: string;
+        effect: string;
+      }>;
+      expect(permissions).toContainEqual({ action: 'edit', resource: '*', effect: 'deny' });
+      expect(permissions).toContainEqual({ action: 'webfetch', resource: '*', effect: 'deny' });
+      expect(permissions).toContainEqual({ action: 'read', resource: 'secrets/*', effect: 'deny' });
+      expect(permissions).not.toContainEqual({ action: 'edit', resource: '*', effect: 'allow' });
+      expect(permissions).not.toContainEqual({
+        action: 'webfetch',
+        resource: '*',
+        effect: 'allow',
+      });
+    }
+    expect(single.agents.review).toMatchObject({
+      description: 'Pull request reviewer',
+      mode: 'primary',
+    });
+    expect(multi.agents['multi-review-supervisor']).toMatchObject({
+      description: 'Multi-model review supervisor',
+      permissions: [
+        { action: '*', resource: '*', effect: 'deny' },
+        { action: 'subagent', resource: 'reviewer-0', effect: 'allow' },
+        { action: 'subagent', resource: 'reviewer-1', effect: 'allow' },
+      ],
+    });
+    expect(multi.agents['reviewer-0']).toMatchObject({
+      description: 'Multi-model reviewer reviewer-0',
+      mode: 'subagent',
     });
   });
 
@@ -1165,6 +1302,43 @@ describe('Runner multi-model review', () => {
       expect(exported.info.parentID).toBe(rootSession);
       expect(exported.info.outcome).toBe('succeeded');
     }
+  });
+
+  it('archives every top-level stage and uploads the primary review export', async () => {
+    const secondaryRoot = 'ses_multi_secondary';
+    const result = await runScenario({
+      runId: 'run-multi-stage-primary',
+      roots: [secondaryRoot, rootSession],
+      exports: {
+        [secondaryRoot]: JSON.stringify({ info: { id: secondaryRoot }, messages: [] }),
+      },
+    });
+
+    expect(result.terminal).toMatchObject({
+      status: 'succeeded',
+      result: structuredResult(synthesisMarkdown, 'request_changes'),
+      evidence: { status: 'complete' },
+      sandbox: { cleanup: 'destroyed' },
+    });
+    expect(result.manifest.sessionIds).toEqual([secondaryRoot, rootSession]);
+    expect(result.manifest.stages).toContainEqual({
+      name: 'review',
+      agent: 'multi-review-supervisor',
+      model: 'compte-rendu/deepseek-v4.1-flash',
+      sessionId: rootSession,
+      status: 'succeeded',
+    });
+    expect(result.manifest.files).toEqual(
+      expect.arrayContaining([
+        `opencode-export-${secondaryRoot}.json`,
+        `opencode-export-${rootSession}.json`,
+      ]),
+    );
+    expect(result.evidenceRequests).toHaveLength(1);
+    const upload = (await result.evidenceRequests[0]!.json()) as {
+      evidence: { opencodeExport?: { sessionId: string } };
+    };
+    expect(upload.evidence.opencodeExport?.sessionId).toBe(rootSession);
   });
 
   it('reminds the same multi supervisor session when normal completion omitted the synthesis', async () => {

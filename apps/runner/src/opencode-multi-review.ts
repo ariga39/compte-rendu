@@ -242,6 +242,16 @@ type Permission = {
   readonly effect: 'allow' | 'deny';
 };
 
+export type AgentPermission = Permission;
+
+export type ExtraAgent = {
+  readonly name: string;
+  readonly description: string;
+  readonly model: string;
+  readonly permissions?: readonly AgentPermission[];
+  readonly system?: string;
+};
+
 const reviewerPermissions = (
   shellPermissionRules: ReadonlyArray<readonly [string, 'allow' | 'deny']>,
 ): readonly Permission[] => [
@@ -292,6 +302,7 @@ export const multiReviewConfig = (options: {
   readonly descriptors: readonly ModelRouteDescriptor[];
   readonly shellPermissionRules: ReadonlyArray<readonly [string, 'allow' | 'deny']>;
   readonly reviewerTask: string;
+  readonly extraAgents?: readonly ExtraAgent[];
 }): string => {
   const roster = participants(options.selection);
   const reviewerPermissionsValue = reviewerPermissions(options.shellPermissionRules);
@@ -321,12 +332,32 @@ export const multiReviewConfig = (options: {
     ]),
   );
   const referenceFor = (route: string) => routeModelIdentity(route, options.descriptors).reference;
+  // Additional stages share the same read-only reviewer boundary. They run as
+  // their own primary agent in the live Sandbox and never gain subagents,
+  // edits, publication or network fetch. An explicit permission entry may only
+  // narrow that boundary; allow entries are ignored rather than escalating it.
+  const extraAgentEntries = Object.fromEntries(
+    (options.extraAgents ?? []).map((agent) => [
+      agent.name,
+      {
+        description: agent.description,
+        mode: 'primary',
+        model: referenceFor(agent.model),
+        ...(agent.system === undefined ? {} : { system: agent.system }),
+        permissions: [
+          ...reviewerPermissionsValue,
+          ...(agent.permissions ?? []).filter((permission) => permission.effect === 'deny'),
+        ],
+      },
+    ]),
+  );
   if (roster.length === 1) {
     const route = roster[0]!.route;
     return JSON.stringify({
       model: referenceFor(route),
       providers,
       agents: {
+        ...extraAgentEntries,
         review: {
           description: 'Pull request reviewer',
           mode: 'primary',
@@ -340,6 +371,7 @@ export const multiReviewConfig = (options: {
     model: referenceFor(options.selection.synthesis),
     providers,
     agents: {
+      ...extraAgentEntries,
       [SUPERVISOR_AGENT_ID]: {
         description: 'Multi-model review supervisor',
         mode: 'primary',
