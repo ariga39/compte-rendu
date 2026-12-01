@@ -36,6 +36,48 @@ const fixture = async (claim = true) => {
   return { database, store, identity, detail };
 };
 
+it('fans out the Architect start into the timeline and keeps it after the run ends', async () => {
+  const { store, identity, detail } = await fixture();
+  const checkout = { stage: 'checkout' as const, startedAt: time(1) };
+  const sandbox = { stage: 'sandbox' as const, startedAt: time(2) };
+  const agent = { stage: 'agent' as const, startedAt: time(3) };
+  await store.recordProgress({
+    ...identity,
+    receivedAt: time(3),
+    sequence: 1,
+    stage: 'agent',
+    milestones: [checkout, sandbox, agent],
+  });
+  await store.recordProgress({
+    ...identity,
+    receivedAt: time(4),
+    sequence: 2,
+    stage: 'agent',
+    milestones: [checkout, sandbox, { ...agent, architectStartedAt: time(4) }],
+  });
+  await store.markRunCompleted({ runId: identity.runId, occurredAt: time(9) });
+
+  expect(await detail()).toMatchObject({
+    task: { status: 'completed' },
+    milestones: [checkout, sandbox, agent, { stage: 'architect', startedAt: time(4) }],
+  });
+});
+
+it('leaves the timeline unchanged when no Architect start was recorded', async () => {
+  const { store, identity, detail } = await fixture();
+  const checkout = { stage: 'checkout' as const, startedAt: time(1) };
+  const agent = { stage: 'agent' as const, startedAt: time(2) };
+  await store.recordProgress({
+    ...identity,
+    receivedAt: time(2),
+    sequence: 1,
+    stage: 'agent',
+    milestones: [checkout, agent],
+  });
+
+  expect((await detail()).milestones).toEqual([checkout, agent]);
+});
+
 it('retains newer progress and immutable milestones when a terminal snapshot races it', async () => {
   const { store, identity, detail } = await fixture();
   await Promise.all([

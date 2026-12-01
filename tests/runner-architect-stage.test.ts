@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { RunnerProgressReport, RunnerProgressSnapshot } from '../packages/contracts/src';
 import { describe, expect, it } from 'vitest';
 import {
   createRelayControl,
@@ -80,6 +81,8 @@ const runScenario = async (input: {
   let sandboxCreates = 0;
   let configContent: string | undefined;
   let deliveredReview: string | undefined;
+  const progressReports: RunnerProgressReport[] = [];
+  const callbacks: Array<{ lifecycle?: RunnerProgressSnapshot }> = [];
 
   const primaryExport = sessionExportJson(primarySession, {
     decision,
@@ -105,7 +108,17 @@ const runScenario = async (input: {
     modelConfig: relayInferenceModelConfig(),
     callbackUrl: 'https://ingress.test/runner-callback',
     callbackToken: 'callback-token',
-    callbackFetch: routeRelayControl(relay, async () => new Response(null, { status: 202 })),
+    callbackFetch: routeRelayControl(relay, async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname === '/runner-callback') {
+        callbacks.push((await request.clone().json()) as { lifecycle?: RunnerProgressSnapshot });
+      }
+      return new Response(null, { status: 202 });
+    }),
+    progressFetch: async (input, init) => {
+      progressReports.push((await new Request(input, init).json()) as RunnerProgressReport);
+      return new Response(null, { status: 202 });
+    },
     process: async (_command, args, options = {}) => {
       const ok = { exitCode: 0, stdout: '', timedOut: false, truncated: false };
       if (args[0] === 'create') {
@@ -235,6 +248,8 @@ const runScenario = async (input: {
     sandboxCreates,
     sessionExports,
     deliveredReview,
+    progressReports,
+    callbacks,
     config: JSON.parse(configContent ?? '{}') as {
       agents?: Record<
         string,
@@ -248,6 +263,9 @@ const runScenario = async (input: {
     revokedGrants: relay.revoked,
   };
 };
+
+const architectStartedAt = (milestones: RunnerProgressSnapshot['milestones']) =>
+  milestones.find((milestone) => milestone.stage === 'agent')?.architectStartedAt;
 
 describe('Architect disposition stage', () => {
   it('runs no architect stage for an approved review even after several rounds', async () => {
@@ -328,6 +346,14 @@ describe('Architect disposition stage', () => {
     });
 
     expect(outcome.agentCommands.filter((args) => args.includes('architect'))).toHaveLength(1);
+    const lifecycle = outcome.callbacks.at(-1)?.lifecycle;
+    expect(lifecycle).toBeDefined();
+    expect(architectStartedAt(lifecycle!.milestones)).toEqual(expect.any(String));
+    expect(
+      outcome.progressReports.some(
+        (report) => report.stage === 'agent' && architectStartedAt(report.milestones) !== undefined,
+      ),
+    ).toBe(true);
     expect(outcome.terminal).toMatchObject({
       status: 'succeeded',
       result: { decision: 'request_changes', markdown: primaryMarkdown },
@@ -410,6 +436,13 @@ describe('Architect disposition stage', () => {
     expect(outcome.agentCommands.map((args) => args[args.indexOf('--agent') + 1])).toEqual([
       'review',
     ]);
+    const lifecycles = [
+      ...outcome.progressReports.map((report) => report.milestones),
+      ...outcome.callbacks.map((callback) => callback.lifecycle?.milestones ?? []),
+    ];
+    expect(lifecycles.some((milestones) => architectStartedAt(milestones) !== undefined)).toBe(
+      false,
+    );
     expect(outcome.terminal).toMatchObject({
       status: 'succeeded',
       result: { decision: 'request_changes', markdown: primaryMarkdown },

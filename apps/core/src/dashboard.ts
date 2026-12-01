@@ -5,6 +5,7 @@ import {
   PublicMilestone,
   REVIEW_PROGRESS_STAGES,
   ReviewConfiguration,
+  RunnerProgressMilestone,
   type PublicTaskState,
 } from '@compte-rendu/contracts';
 import { GitHubRequestError } from './github-review-adapter';
@@ -55,11 +56,26 @@ export const IsoTimestamp = Schema.String.check(
   Schema.makeFilter((value) => Option.isSome(DateTime.make(value)), { expected: 'ISO timestamp' }),
 );
 
-const PublicMilestoneSchema = Schema.Struct({
-  ...PublicMilestone.fields,
+const StoredMilestoneSchema = Schema.Struct({
+  ...RunnerProgressMilestone.fields,
   startedAt: IsoTimestamp,
+  architectStartedAt: Schema.optionalKey(IsoTimestamp),
 });
-const PublicMilestonesSchema = Schema.fromJsonString(Schema.Array(PublicMilestoneSchema));
+const StoredMilestonesSchema = Schema.fromJsonString(Schema.Array(StoredMilestoneSchema));
+
+const publicMilestones = (
+  stored: readonly (typeof StoredMilestoneSchema.Type)[],
+): readonly PublicMilestone[] =>
+  stored.flatMap((milestone) => {
+    const base: PublicMilestone =
+      milestone.runtime === undefined
+        ? { stage: milestone.stage, startedAt: milestone.startedAt }
+        : { stage: milestone.stage, runtime: milestone.runtime, startedAt: milestone.startedAt };
+    if (milestone.stage !== 'agent' || milestone.architectStartedAt === undefined) return [base];
+    // The Architect start is recorded on the agent milestone; the timeline
+    // presents it as its own entry without exposing the storage detail.
+    return [base, { stage: 'architect', startedAt: milestone.architectStartedAt }];
+  });
 
 const durationMs = (from: string | null, to: string | null): number | null => {
   if (from === null || to === null) return null;
@@ -324,8 +340,10 @@ export const getPublicJobDetail = async (
   const parsedMilestones =
     row.progressMilestones === null
       ? Option.none()
-      : Schema.decodeUnknownOption(PublicMilestonesSchema)(row.progressMilestones);
-  const milestones = Option.isSome(parsedMilestones) ? parsedMilestones.value : [];
+      : Schema.decodeUnknownOption(StoredMilestonesSchema)(row.progressMilestones);
+  const milestones = Option.isSome(parsedMilestones)
+    ? publicMilestones(parsedMilestones.value)
+    : [];
   const usage =
     row.modelUsage == null
       ? null
@@ -506,7 +524,11 @@ export const refreshRepositoryMetadata = async (
 
 export const validateProgressSnapshot = (snapshot: {
   stage: string;
-  milestones: readonly { stage: string; startedAt: string }[];
+  milestones: readonly {
+    stage: string;
+    startedAt: string;
+    architectStartedAt?: string;
+  }[];
 }): boolean => {
   const stages = REVIEW_PROGRESS_STAGES;
   if (snapshot.milestones.length === 0) return false;
@@ -518,6 +540,13 @@ export const validateProgressSnapshot = (snapshot: {
     const parsed = DateTime.make(milestone.startedAt);
     if (Option.isNone(parsed)) return false;
     if (DateTime.formatIso(parsed.value) !== milestone.startedAt) return false;
+    if (milestone.architectStartedAt !== undefined) {
+      if (milestone.stage !== 'agent') return false;
+      const architectStarted = DateTime.make(milestone.architectStartedAt);
+      if (Option.isNone(architectStarted)) return false;
+      if (DateTime.formatIso(architectStarted.value) !== milestone.architectStartedAt) return false;
+      if (milestone.architectStartedAt < milestone.startedAt) return false;
+    }
     if (previousStartedAt !== undefined && milestone.startedAt < previousStartedAt) return false;
     previousStartedAt = milestone.startedAt;
     lastIndex = index;

@@ -138,6 +138,7 @@ export const runArchitectStage = async (
     // an unbounded argument. The repository checkout stays untouched.
     const reviewFile = join(configRoot, ARCHITECT_REVIEW_FILE);
     await writeFile(reviewFile, review.markdown, { mode: 0o600 });
+    job.progress?.architectStarted();
     const stage = await runSandboxStage(job, {
       sandbox,
       port,

@@ -27,6 +27,7 @@ export const STAGE_LABEL: Record<string, string> = {
   checkout: 'Fetching code',
   sandbox: 'Preparing environment',
   agent: 'Reviewing',
+  architect: 'Architect reviewing',
   evidence: 'Saving run records',
   cleanup: 'Finishing up',
 };

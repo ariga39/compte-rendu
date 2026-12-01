@@ -18,6 +18,8 @@ export interface ProgressReporterOptions {
 export interface ProgressReporter {
   readonly snapshot: RunnerProgressSnapshot | undefined;
   stage(stage: RunnerProgressStage): void;
+  /** Marks the optional Architect start on the already-recorded agent milestone. */
+  architectStarted(): void;
   stop(): void;
 }
 
@@ -91,6 +93,23 @@ export const createProgressReporter = (options: ProgressReporterOptions): Progre
             startedAt: currentIso(),
           },
         ],
+      };
+      lifecycle = snapshot;
+      pending = snapshot;
+      void send();
+    },
+    architectStarted() {
+      if (stopped || lifecycle === undefined) return;
+      const index = lifecycle.milestones.findIndex((entry) => entry.stage === 'agent');
+      if (index < 0) return;
+      const agent = lifecycle.milestones[index]!;
+      if (agent.architectStartedAt !== undefined) return;
+      const snapshot: RunnerProgressSnapshot = {
+        sequence: lifecycle.sequence + 1,
+        stage: lifecycle.stage,
+        milestones: lifecycle.milestones.map((entry, entryIndex) =>
+          entryIndex === index ? { ...entry, architectStartedAt: currentIso() } : entry,
+        ),
       };
       lifecycle = snapshot;
       pending = snapshot;

@@ -58,8 +58,9 @@ multi-reviewer roster and the reviewer model for a single-reviewer roster.
 
 The Architect recommends continuing iteration, merging with follow-ups,
 splitting the PR, or changing approach, with a reason and the smallest next
-step. Its advice appears after the primary review. The primary decision still
-determines the GitHub event. If the optional stage fails or exhausts its budget,
+step. The job timeline records when the Architect starts. It can use the time
+remaining in the review attempt. Its advice appears after the primary review.
+The primary decision still determines the GitHub event. If the optional stage fails or exhausts its budget,
 the validated primary review can still be published. Credential disclosure in
 any stage follows the existing failure path.
 

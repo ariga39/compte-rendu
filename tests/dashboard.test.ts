@@ -469,6 +469,7 @@ describe('public dashboard reads are DB-only', () => {
     const checkout = { stage: 'checkout', startedAt: '2026-01-01T00:00:11.000Z' };
     const sandbox = { stage: 'sandbox', startedAt: checkout.startedAt, runtime: 'microsandbox' };
     const agent = { stage: 'agent', startedAt: '2026-01-01T00:00:12.000Z' };
+    const architect = { ...agent, architectStartedAt: '2026-01-01T00:00:13.000Z' };
     expect(
       (await post({ ...identity, sequence: 1, stage: 'checkout', milestones: [checkout] })).status,
     ).toBe(202);
@@ -486,28 +487,49 @@ describe('public dashboard reads are DB-only', () => {
       (
         await post({
           ...identity,
-          sequence: 2,
+          sequence: 3,
           stage: 'agent',
-          milestones: [checkout, sandbox, agent],
+          milestones: [checkout, sandbox, architect],
+        })
+      ).status,
+    ).toBe(202);
+    expect(
+      (
+        await post({
+          ...identity,
+          sequence: 3,
+          stage: 'agent',
+          milestones: [checkout, sandbox, architect],
         })
       ).status,
     ).toBe(204);
     expect(
-      (await post({ ...identity, sequence: 3, stage: 'checkout', milestones: [checkout] })).status,
+      (await post({ ...identity, sequence: 4, stage: 'checkout', milestones: [checkout] })).status,
     ).toBe(204);
-    expect((await post({ ...identity, sequence: 4, stage: 'agent', milestones: [] })).status).toBe(
+    expect((await post({ ...identity, sequence: 5, stage: 'agent', milestones: [] })).status).toBe(
       400,
     );
     const malformed = { stage: 'checkout', startedAt: '2026-01-01' };
     expect(
-      (await post({ ...identity, sequence: 5, stage: 'checkout', milestones: [malformed] })).status,
+      (await post({ ...identity, sequence: 6, stage: 'checkout', milestones: [malformed] })).status,
+    ).toBe(400);
+    const malformedArchitect = { ...agent, architectStartedAt: '2026-01-01' };
+    expect(
+      (
+        await post({
+          ...identity,
+          sequence: 7,
+          stage: 'agent',
+          milestones: [checkout, sandbox, malformedArchitect],
+        })
+      ).status,
     ).toBe(400);
     const regressed = [
       { stage: 'checkout', startedAt: '2026-01-01T00:00:12.000Z' },
       { stage: 'agent', startedAt: '2026-01-01T00:00:11.000Z' },
     ];
     expect(
-      (await post({ ...identity, sequence: 6, stage: 'agent', milestones: regressed })).status,
+      (await post({ ...identity, sequence: 8, stage: 'agent', milestones: regressed })).status,
     ).toBe(400);
     const detail = await asJson<{
       task: { stage: string | null; lastProgressAt: string | null };
@@ -515,7 +537,12 @@ describe('public dashboard reads are DB-only', () => {
     }>(await worker.getPublicJobDetail(review.runId));
     expect(detail.task.stage).toBe('agent');
     expect(detail.task.lastProgressAt).not.toBeNull();
-    expect(detail.milestones).toEqual([checkout, sandbox, agent]);
+    expect(detail.milestones).toEqual([
+      checkout,
+      sandbox,
+      agent,
+      { stage: 'architect', startedAt: architect.architectStartedAt },
+    ]);
   });
 
   it.each(['opensandbox', 'openshell', 'future-backend', 'constructor'] as const)(

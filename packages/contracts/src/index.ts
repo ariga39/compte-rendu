@@ -278,6 +278,12 @@ export type SandboxRuntimeKind = Schema.Schema.Type<typeof SandboxRuntimeKind>;
 export const RunnerProgressMilestone = Schema.Struct({
   stage: RunnerProgressStage,
   runtime: Schema.optionalKey(SandboxRuntimeKind),
+  /**
+   * Set on the `agent` milestone only when the optional Architect stage actually
+   * starts. It is additional metadata for the same milestone, so the five-stage
+   * progress bound and existing snapshots stay unchanged.
+   */
+  architectStartedAt: Schema.optionalKey(Schema.NonEmptyString),
   startedAt: Schema.NonEmptyString,
 });
 export type RunnerProgressMilestone = typeof RunnerProgressMilestone.Type;
@@ -778,6 +784,13 @@ export const createCloudflareOperationalLog = (
 export const PublicExecutionStage = Schema.Literals(REVIEW_PROGRESS_STAGES);
 export type PublicExecutionStage = typeof PublicExecutionStage.Type;
 
+/** Timeline-only stage: the optional Architect run starts inside the agent stage. */
+export const PublicMilestoneStage = Schema.Union([
+  PublicExecutionStage,
+  Schema.Literal('architect'),
+]);
+export type PublicMilestoneStage = typeof PublicMilestoneStage.Type;
+
 export const PublicCleanupStatus = Schema.Literals(['pending', 'destroyed', 'failed', 'unknown']);
 export type PublicCleanupStatus = typeof PublicCleanupStatus.Type;
 
@@ -900,7 +913,7 @@ export const PublicDashboardSnapshot = Schema.Struct({
 export type PublicDashboardSnapshot = typeof PublicDashboardSnapshot.Type;
 
 export const PublicMilestone = Schema.Struct({
-  stage: PublicExecutionStage,
+  stage: PublicMilestoneStage,
   runtime: Schema.optionalKey(SandboxRuntimeKind),
   startedAt: Schema.NonEmptyString,
 });

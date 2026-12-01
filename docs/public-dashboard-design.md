@@ -89,8 +89,11 @@ Core owns product state; Runner observations do not overwrite it.
 | Branch and visibility snapshots                | Admission-time facts, not later inferred history            |
 
 Stage labels map `checkout` → Fetching code, `sandbox` → Preparing environment,
-`agent` → Reviewing, `evidence` → Saving run records, `cleanup` → Finishing up.
-Core processing takes precedence over an older execution report. The historical
+`agent` → Reviewing, `architect` → Architect reviewing, `evidence` → Saving run
+records, `cleanup` → Finishing up. The `agent` milestone may carry the optional
+Architect start; detail presents it as a separate timeline entry and retains it
+after the run ends. Jobs without a recorded start have no Architect entry. Core
+processing takes precedence over an older execution report. The historical
 `submissionCompletedAt` field means **Result checks started**: Runner writes it
 after archival, before determining a valid result. `cleanupCompletedAt` is also
 written on cleanup failure; only `destroyed` proves successful cleanup.
