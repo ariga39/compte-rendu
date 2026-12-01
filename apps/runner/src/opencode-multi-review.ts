@@ -284,15 +284,22 @@ const supervisorPermissions = (
 
 const relayCredential = '{env:OPENCODE_API_KEY}';
 
-function modelConfig(descriptor: ModelRouteDescriptor, baseURL: string) {
+function modelConfig(descriptor: ModelRouteDescriptor, serviceBaseUrl: string) {
+  const baseURL = `${serviceBaseUrl.replace(/\/+$/, '')}/routes/${descriptor.routeId}`;
+  const settings = { baseURL, apiKey: relayCredential };
+  const body = {
+    store: false,
+    ...(descriptor.effort === undefined ? {} : descriptor.effort.controls),
+  };
   switch (descriptor.profile) {
     case 'responses':
       return {
         package: '@opencode/ai/providers/openai',
-        settings: { baseURL, apiKey: relayCredential },
+        settings,
+        body,
       };
     case 'chat':
-      return { settings: { baseURL, apiKey: relayCredential } };
+      return { settings, body };
   }
 }
 
@@ -306,15 +313,15 @@ export const multiReviewConfig = (options: {
 }): string => {
   const roster = participants(options.selection);
   const reviewerPermissionsValue = reviewerPermissions(options.shellPermissionRules);
-  const baseURL = options.serviceBaseUrl;
+  const providerBaseURL = options.serviceBaseUrl;
   const descriptorModels = new Map<string, Record<string, unknown>>();
   for (const descriptor of options.descriptors) {
     const identity = routeModelIdentity(descriptor.routeId, options.descriptors);
     const models = descriptorModels.get(identity.providerID) ?? {};
     models[identity.id] = {
       ...descriptor.metadata,
-      ...modelConfig(descriptor, baseURL),
-      ...(identity.id !== descriptor.routeId ? { modelID: descriptor.routeId } : {}),
+      ...modelConfig(descriptor, options.serviceBaseUrl),
+      modelID: descriptor.upstreamModel,
       ...(descriptor.limit === undefined ? {} : { limit: descriptor.limit }),
     };
     descriptorModels.set(identity.providerID, models);
@@ -326,7 +333,7 @@ export const multiReviewConfig = (options: {
         name: 'Compte-rendu service',
         canonical: id === MULTI_PROVIDER_ID ? 'opencode-go' : id,
         package: '@opencode/ai/providers/openai-compatible',
-        settings: { baseURL },
+        settings: { baseURL: providerBaseURL },
         models,
       },
     ]),

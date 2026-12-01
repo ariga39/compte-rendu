@@ -25,9 +25,9 @@ import {
   sweep,
   type AuthenticatedGrant,
 } from './ledger.ts';
-import { relayInference, validateChatBody, type GatewayConfig } from './relay.ts';
-import { protocolForRequest } from './protocols.ts';
-import { relayResponses, responsesUpstreamBody, validateResponsesBody } from './responses.ts';
+import { relayInference, type GatewayConfig } from './relay.ts';
+import { routeForRequest } from './protocols.ts';
+import { relayResponses } from './responses.ts';
 import type { FrozenRoute } from './routes.ts';
 
 const GatewayIdentity = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -76,42 +76,31 @@ const gatewayConfig = (env: InferenceWorkerEnv): GatewayConfig | null => {
 
 const selectedRoute = (
   grant: AuthenticatedGrant,
-  body: Record<string, unknown>,
-): FrozenRoute | null => {
-  const model = body.model;
-  if (typeof model !== 'string') return null;
-  return grant.routes.find((route) => route.routeId === model) ?? null;
-};
-
-const validateForProfile = (
+  routeId: string,
   profile: ModelProfile,
-  raw: unknown,
-): Record<string, unknown> | null => {
-  if (profile === 'responses') return validateResponsesBody(raw);
-  return validateChatBody(raw);
+): FrozenRoute | null => {
+  const route = grant.routes.find((candidate) => candidate.routeId === routeId);
+  if (route === undefined || route.profile !== profile) return null;
+  return route;
 };
 
 export class InferenceWorker extends WorkerEntrypoint<InferenceWorkerEnv> {
-  private async handleInference(request: Request, profile: ModelProfile): Promise<Response> {
+  private async handleInference(
+    request: Request,
+    routeId: string,
+    profile: ModelProfile,
+  ): Promise<Response> {
     const grant = await authenticateGrant(this.env.RELAY_DB, request.headers.get('authorization'));
     if (grant === null) return error(401, 'unauthorized');
     const gateway = gatewayConfig(this.env);
     if (gateway === null) return error(503, 'service unavailable');
 
-    let raw: unknown;
-    try {
-      raw = JSON.parse(await request.text()) as unknown;
-    } catch {
-      return error(400, 'invalid request');
-    }
-    const body = validateForProfile(profile, raw);
-    if (body === null) return error(400, 'invalid request');
-    const route = selectedRoute(grant, body);
-    if (route?.profile !== profile) return error(403, 'route forbidden');
+    const route = selectedRoute(grant, routeId, profile);
+    if (route === null) return error(403, 'route forbidden');
 
     const requestId = crypto.randomUUID();
     const admitted = await admitRequest(this.env.RELAY_DB, requestId, grant, route);
-    if (!admitted.admitted) return error(401, 'unauthorized');
+    if (!admitted) return error(401, 'unauthorized');
 
     if (profile === 'responses') {
       return Effect.runPromise(
@@ -121,7 +110,6 @@ export class InferenceWorker extends WorkerEntrypoint<InferenceWorkerEnv> {
           gateway,
           grant,
           route,
-          body: responsesUpstreamBody(body, route),
           request,
           waitUntil: (task) => this.ctx.waitUntil(task),
         }),
@@ -135,9 +123,6 @@ export class InferenceWorker extends WorkerEntrypoint<InferenceWorkerEnv> {
         gateway,
         grant,
         route,
-        body,
-        fallbackAt: admitted.fallbackAt,
-        fallbackReason: admitted.fallbackReason,
         request,
         waitUntil: (task) => this.ctx.waitUntil(task),
       }),
@@ -145,15 +130,14 @@ export class InferenceWorker extends WorkerEntrypoint<InferenceWorkerEnv> {
   }
 
   fetch(request: Request): Response | Promise<Response> {
-    const url = new URL(request.url);
-    const profile = protocolForRequest(url);
-    if (profile === null) {
+    const target = routeForRequest(new URL(request.url));
+    if (target === null) {
       return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
     }
     if (request.method !== 'POST') {
       return new Response(null, { status: 405, headers: { 'cache-control': 'no-store' } });
     }
-    return this.handleInference(request, profile);
+    return this.handleInference(request, target.routeId, target.profile);
   }
 
   #modelCatalog() {

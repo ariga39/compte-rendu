@@ -10,6 +10,9 @@ export const PUBLIC_USER_AGENT = 'compte-rendu/1.0';
 export const CatalogModelId = Schema.String.check(
   Schema.isMaxLength(128),
   Schema.isPattern(/^[A-Za-z0-9._:/-]+$/),
+  Schema.makeFilter((id) => !id.split('/').some((segment) => segment === '.' || segment === '..'), {
+    expected: 'catalog id without standalone dot segments',
+  }),
 );
 
 const positiveLimit = Schema.Int.check(Schema.isGreaterThan(0));

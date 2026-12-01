@@ -1117,10 +1117,12 @@ describe('Runner Job HTTP interface', () => {
       'https://inference.example/v1',
     );
     expect(config.providers['compte-rendu']?.models['deepseek-review']).toEqual({
+      modelID: 'deepseek-review',
       settings: {
-        baseURL: 'https://inference.example/v1',
+        baseURL: 'https://inference.example/v1/routes/deepseek-review',
         apiKey: '{env:OPENCODE_API_KEY}',
       },
+      body: { store: false },
     });
     expect(config.agents.review.model).toBe('compte-rendu/deepseek-review');
     const permissions = config.agents.review.permissions;
@@ -1203,7 +1205,14 @@ describe('Runner Job HTTP interface', () => {
         {
           canonical?: string;
           settings?: { baseURL?: string };
-          models: Record<string, { settings?: { baseURL?: string } }>;
+          models: Record<
+            string,
+            {
+              modelID?: string;
+              settings?: { baseURL?: string };
+              body?: Record<string, unknown>;
+            }
+          >;
         }
       >;
       agents: Record<string, { model?: string }>;
@@ -1213,9 +1222,11 @@ describe('Runner Job HTTP interface', () => {
     expect(config.providers['compte-rendu']?.settings?.baseURL).toBe(
       'https://inference.example/v1',
     );
-    expect(config.providers['compte-rendu']?.models['deepseek-review']?.settings?.baseURL).toBe(
-      'https://inference.example/v1',
-    );
+    expect(config.providers['compte-rendu']?.models['deepseek-review']).toMatchObject({
+      modelID: 'deepseek-review',
+      settings: { baseURL: 'https://inference.example/v1/routes/deepseek-review' },
+      body: { store: false },
+    });
     expect(config.agents.review?.model).toBe('compte-rendu/deepseek-review');
     expect(config.agents['multi-review-supervisor']).toBeUndefined();
   });

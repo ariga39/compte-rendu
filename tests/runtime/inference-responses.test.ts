@@ -30,6 +30,15 @@ const questions = {
   },
 } as const;
 
+const responsesPath = (routeId: string) => `/v1/routes/${routeId}/responses`;
+const chatPath = (routeId: string) => `/v1/routes/${routeId}/chat/completions`;
+
+const postResponses = (
+  token: string,
+  body: Record<string, unknown>,
+  routeId: string = questions.responses.routeId,
+) => post(token, responsesPath(routeId), body);
+
 const drainUntilFailure = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
   const chunks: Uint8Array[] = [];
   try {
@@ -55,7 +64,7 @@ const readUntilFailure = async (response: Response) =>
   drainUntilFailure(response.body!.getReader());
 
 const responsesBody = () => ({
-  model: questions.responses.routeId,
+  model: questions.responses.upstreamModel,
   instructions: 'Review this change',
   input: [
     {
@@ -99,7 +108,7 @@ describe('Responses route authentication and native streaming', () => {
     await control('responses-success');
     const token = await issueGrant('responses-success', [questions.responses]);
 
-    const response = await post(token, '/v1/responses', responsesBody());
+    const response = await postResponses(token, responsesBody());
 
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('text/event-stream');
@@ -151,14 +160,14 @@ describe('Responses route authentication and native streaming', () => {
   ])('forwards Responses text options %j unchanged', async (text) => {
     await control('responses-success');
     const token = await issueGrant('sol-verbosity-' + text.verbosity, [questions.responses]);
-    const response = await post(token, '/v1/responses', { ...responsesBody(), text });
+    const response = await postResponses(token, { ...responsesBody(), text });
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('event: response.completed');
     const [upstream] = (await upstreamState()).requests;
     expect(JSON.parse(upstream!.body).text).toEqual(text);
   });
 
-  it('injects the frozen Responses effort while preserving other reasoning and tool fields', async () => {
+  it('forwards the frozen Responses body while preserving reasoning and tool fields', async () => {
     await control('responses-success');
     const token = await issueGrant('responses-effort-merge', [
       {
@@ -172,13 +181,13 @@ describe('Responses route authentication and native streaming', () => {
       reasoning: { effort: 'low', summary: 'auto' },
     };
 
-    const response = await post(token, '/v1/responses', requestBody);
+    const response = await postResponses(token, requestBody);
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('event: response.completed');
 
     const [upstream] = (await upstreamState()).requests;
     const body = JSON.parse(upstream!.body) as Record<string, unknown>;
-    expect(body.reasoning).toEqual({ effort: 'max', summary: 'auto' });
+    expect(body.reasoning).toEqual({ effort: 'low', summary: 'auto' });
     expect(body.model).toBe('gpt-sol-native');
     expect(body.store).toBe(false);
     expect(body.stream).toBe(true);
@@ -188,7 +197,7 @@ describe('Responses route authentication and native streaming', () => {
     expect(body.include).toEqual(requestBody.include);
   });
 
-  it('creates reasoning when the caller omits or nulls it on an effort route', async () => {
+  it('forwards omitted or null reasoning without synthesising controls', async () => {
     const cases = [
       ['omitted', undefined],
       ['null', null],
@@ -205,12 +214,13 @@ describe('Responses route authentication and native streaming', () => {
       if (reasoning === undefined) delete requestBody.reasoning;
       else requestBody.reasoning = reasoning;
 
-      const response = await post(token, '/v1/responses', requestBody);
+      const response = await postResponses(token, requestBody);
       expect(response.status, name).toBe(200);
       expect(await response.text()).toContain('event: response.completed');
       const [upstream] = (await upstreamState()).requests;
       const body = JSON.parse(upstream!.body) as Record<string, unknown>;
-      expect(body.reasoning, name).toEqual({ effort: 'low' });
+      if (reasoning === undefined) expect(body, name).not.toHaveProperty('reasoning');
+      else expect(body.reasoning, name).toBeNull();
     }
   });
 
@@ -218,7 +228,7 @@ describe('Responses route authentication and native streaming', () => {
     await control('responses-success');
     const token = await issueGrant('responses-effort-default', [questions.responses]);
     const callerReasoning = { effort: 'high', summary: 'auto' };
-    const first = await post(token, '/v1/responses', {
+    const first = await postResponses(token, {
       ...responsesBody(),
       reasoning: callerReasoning,
     });
@@ -231,14 +241,14 @@ describe('Responses route authentication and native streaming', () => {
 
     const withoutReasoning: Record<string, unknown> = { ...responsesBody() };
     delete withoutReasoning.reasoning;
-    const second = await post(token, '/v1/responses', withoutReasoning);
+    const second = await postResponses(token, withoutReasoning);
     expect(second.status).toBe(200);
     expect(await second.text()).toContain('event: response.completed');
     upstream = (await upstreamState()).requests[1]!;
     expect(JSON.parse(upstream.body) as Record<string, unknown>).not.toHaveProperty('reasoning');
   });
 
-  it('passes benign optional fields through while forcing model, stream and store', async () => {
+  it('passes benign optional fields through unchanged', async () => {
     await control('responses-success');
     const token = await issueGrant('responses-benign-fields', [questions.responses]);
     const tools = [
@@ -303,7 +313,7 @@ describe('Responses route authentication and native streaming', () => {
       tools,
     };
 
-    const response = await post(token, '/v1/responses', {
+    const response = await postResponses(token, {
       ...responsesBody(),
       ...harmless,
     });
@@ -318,134 +328,35 @@ describe('Responses route authentication and native streaming', () => {
     expect(body.stream).toBe(true);
   });
 
-  it('rejects unsupported Responses state, hosted tools and transport shapes at admission', async () => {
+  it('forwards state, hosted and transport fields unchanged instead of validating them', async () => {
     await control('responses-success');
-    const token = await issueGrant('responses-rejections', [questions.responses]);
-    const base = responsesBody();
-    const invalid: readonly [string, Record<string, unknown>][] = [
-      ['previous response lookup', { ...base, previous_response_id: 'resp_1' }],
-      ['server conversation', { ...base, conversation: 'conv_1' }],
-      ['background work', { ...base, background: true }],
-      ['prompt template', { ...base, prompt: { id: 'pmpt_1' } }],
-      ['hosted MCP servers', { ...base, mcp_servers: [{ url: 'https://remote.example' }] }],
-      ['server container', { ...base, container: 'cntr_1' }],
-      ['provider content cache', { ...base, cachedContent: 'cached-content' }],
-      ['non-streaming', { ...base, stream: false }],
-      ['stored response', { ...base, store: true }],
-      ['string reasoning', { ...base, reasoning: 'low' }],
-      ['array reasoning', { ...base, reasoning: [] }],
-      ['unsupported include', { ...base, include: ['message.output_text.logprobs'] }],
-      ['oversized output cap', { ...base, max_output_tokens: 256_001 }],
-      ['hosted web search', { ...base, tools: [{ type: 'web_search_preview' }] }],
-      [
-        'hosted file search',
-        { ...base, tools: [{ type: 'file_search', vector_store_ids: ['vs_1'] }] },
-      ],
-      ['hosted tool selection', { ...base, tool_choice: { type: 'web_search_preview' } }],
-      ['item reference', { ...base, input: [{ type: 'item_reference', id: 'msg_1' }] }],
-      [
-        'hosted computer call',
-        {
-          ...base,
-          input: [{ type: 'computer_call', call_id: 'call_1', action: { type: 'click' } }],
-        },
-      ],
-      [
-        'remote image content',
-        {
-          ...base,
-          input: [
-            {
-              role: 'user',
-              content: [{ type: 'input_image', image_url: 'https://remote.example/image.png' }],
-            },
-          ],
-        },
-      ],
-      [
-        'provider file content',
-        {
-          ...base,
-          input: [{ role: 'user', content: [{ type: 'input_file', file_id: 'file_1' }] }],
-        },
-      ],
-      [
-        'media in tool output array',
-        {
-          ...base,
-          input: [
-            {
-              type: 'function_call_output',
-              call_id: 'call_1',
-              output: [
-                {
-                  type: 'input_image',
-                  image_url: 'https://remote.example/image.png',
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      [
-        'file in tool output array',
-        {
-          ...base,
-          input: [
-            {
-              type: 'function_call_output',
-              call_id: 'call_1',
-              output: [{ type: 'input_file', file_id: 'file_1' }],
-            },
-          ],
-        },
-      ],
-      [
-        'output text part in tool output array',
-        {
-          ...base,
-          input: [
-            {
-              type: 'function_call_output',
-              call_id: 'call_1',
-              output: [{ type: 'output_text', text: 'contents' }],
-            },
-          ],
-        },
-      ],
-      [
-        'reasoning replay without id',
-        {
-          ...base,
-          input: [{ type: 'reasoning', encrypted_content: 'encrypted-reasoning' }],
-        },
-      ],
-      [
-        'remote reference on a text part',
-        {
-          ...base,
-          input: [
-            {
-              role: 'user',
-              content: [{ type: 'input_text', text: 'review', image_url: 'https://remote' }],
-            },
-          ],
-        },
-      ],
-    ];
+    const token = await issueGrant('responses-passthrough-fields', [questions.responses]);
+    const body = {
+      ...responsesBody(),
+      previous_response_id: 'resp_1',
+      conversation: 'conv_1',
+      background: true,
+      mcp_servers: [{ url: 'https://remote.example' }],
+      container: 'cntr_1',
+      include: ['message.output_text.logprobs'],
+      max_output_tokens: 256_001,
+      tools: [{ type: 'web_search_preview' }],
+      tool_choice: { type: 'web_search_preview' },
+      reasoning: 'low',
+    };
 
-    for (const [name, body] of invalid) {
-      const response = await post(token, '/v1/responses', body);
-      expect(response.status, name).toBe(400);
-    }
-    expect((await upstreamState()).requests).toHaveLength(0);
+    const response = await postResponses(token, body);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('event: response.completed');
+    const [upstream] = (await upstreamState()).requests;
+    expect(JSON.parse(upstream!.body)).toEqual(body);
   });
 
   it('forwards multipart shell output and assistant phases unchanged', async () => {
     await control('responses-success');
     const token = await issueGrant('responses-multipart', [questions.responses]);
 
-    const response = await post(token, '/v1/responses', {
+    const response = await postResponses(token, {
       ...responsesBody(),
       input: responsesMultipartToolOutputFixture,
     });
@@ -473,7 +384,7 @@ describe('Responses route authentication and native streaming', () => {
       },
     ];
 
-    const response = await post(token, '/v1/responses', { ...responsesBody(), input });
+    const response = await postResponses(token, { ...responsesBody(), input });
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('event: response.completed');
 
@@ -509,7 +420,7 @@ describe('Responses route authentication and native streaming', () => {
       ],
     };
 
-    const response = await post(token, '/v1/responses', body);
+    const response = await postResponses(token, body);
     expect(response.status).toBe(200);
     const upstream = (await upstreamState()).requests[0]!;
     expect((JSON.parse(upstream.body) as { input: unknown }).input).toEqual(body.input);
@@ -539,7 +450,7 @@ describe('Responses route authentication and native streaming', () => {
     for (const item of cases) {
       await control(item.scenario);
       const token = await issueGrant(item.jobId, [questions.responses]);
-      const response = await post(token, '/v1/responses', responsesBody());
+      const response = await postResponses(token, responsesBody());
       expect(response.status).toBe(200);
       await expect(response.text()).rejects.toThrow();
       await expect(runtime.INFERENCE.usage({ jobId: item.jobId })).resolves.toMatchObject({
@@ -562,7 +473,7 @@ describe('Responses route authentication and native streaming', () => {
   it('sanitizes error events and upstream HTTP failures while retaining partial rows', async () => {
     await control('responses-error-event');
     const errorToken = await issueGrant('responses-error-event', [questions.responses]);
-    const errorResponse = await post(errorToken, '/v1/responses', responsesBody());
+    const errorResponse = await postResponses(errorToken, responsesBody());
     expect(errorResponse.status).toBe(200);
     await expect(errorResponse.text()).rejects.toThrow();
     await expect(
@@ -573,7 +484,7 @@ describe('Responses route authentication and native streaming', () => {
 
     await control('error');
     const httpToken = await issueGrant('responses-http-error', [questions.responses]);
-    const httpResponse = await post(httpToken, '/v1/responses', responsesBody());
+    const httpResponse = await postResponses(httpToken, responsesBody());
     expect(httpResponse.status).toBe(429);
     expect(httpResponse.headers.get('x-private')).toBeNull();
     const text = await httpResponse.text();
@@ -587,7 +498,7 @@ describe('Responses route authentication and native streaming', () => {
   it('records a complete turn with unknown usage and preserves observed model identity', async () => {
     await control('responses-missing-usage');
     const token = await issueGrant('responses-missing-usage', [questions.responses]);
-    const response = await post(token, '/v1/responses', responsesBody());
+    const response = await postResponses(token, responsesBody());
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('event: response.completed');
     await expect(runtime.INFERENCE.usage({ jobId: 'responses-missing-usage' })).resolves.toEqual({
@@ -612,7 +523,7 @@ describe('Responses route authentication and native streaming', () => {
   it('bounds the one held terminal event above 64 KiB and at its byte ceiling', async () => {
     await control('responses-terminal-size', { terminalBytes: 70 * 1024 });
     const largeToken = await issueGrant('responses-large-terminal', [questions.responses]);
-    const large = await post(largeToken, '/v1/responses', responsesBody());
+    const large = await postResponses(largeToken, responsesBody());
     expect(large.status).toBe(200);
     const largeText = await large.text();
     expect(largeText).toContain('event: response.completed');
@@ -623,7 +534,7 @@ describe('Responses route authentication and native streaming', () => {
 
     await control('responses-terminal-size', { terminalBytes: MAX_RESPONSES_TERMINAL_BYTES });
     const limitToken = await issueGrant('responses-limit-terminal', [questions.responses]);
-    const limit = await post(limitToken, '/v1/responses', responsesBody());
+    const limit = await postResponses(limitToken, responsesBody());
     expect(limit.status).toBe(200);
     expect(await limit.text()).toContain('event: response.completed');
 
@@ -631,7 +542,7 @@ describe('Responses route authentication and native streaming', () => {
       terminalBytes: MAX_RESPONSES_TERMINAL_BYTES + 1,
     });
     const overToken = await issueGrant('responses-over-terminal', [questions.responses]);
-    const over = await post(overToken, '/v1/responses', responsesBody());
+    const over = await postResponses(overToken, responsesBody());
     expect(over.status).toBe(200);
     await expect(over.text()).rejects.toThrow();
     await expect(
@@ -651,7 +562,7 @@ describe('Responses route authentication and native streaming', () => {
   it('round-trips UTF-8 split inside a code point and a premature EOF as incomplete', async () => {
     await control('responses-utf8-split');
     const token = await issueGrant('responses-utf8', [questions.responses]);
-    const response = await post(token, '/v1/responses', responsesBody());
+    const response = await postResponses(token, responsesBody());
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('审查通过');
     await expect(runtime.INFERENCE.usage({ jobId: 'responses-utf8' })).resolves.toMatchObject({
@@ -660,7 +571,7 @@ describe('Responses route authentication and native streaming', () => {
 
     await control('responses-eof');
     const eofToken = await issueGrant('responses-eof', [questions.responses]);
-    const eof = await post(eofToken, '/v1/responses', responsesBody());
+    const eof = await postResponses(eofToken, responsesBody());
     expect(eof.status).toBe(200);
     await expect(eof.text()).rejects.toThrow();
     await expect(runtime.INFERENCE.usage({ jobId: 'responses-eof' })).resolves.toMatchObject({
@@ -673,7 +584,7 @@ describe('Responses route authentication and native streaming', () => {
     const token = await issueGrant('responses-disconnect', [questions.responses]);
     const aborter = new AbortController();
     const response = await runtime.INFERENCE.fetch(
-      new Request('https://inference.internal/v1/responses', {
+      new Request(`https://inference.internal${responsesPath(questions.responses.routeId)}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}` },
         body: JSON.stringify(responsesBody()),
@@ -698,7 +609,7 @@ describe('Responses route authentication and native streaming', () => {
       .bind(Date.now() + 250, 'responses-expiry')
       .run();
 
-    const response = await post(token, '/v1/responses', responsesBody());
+    const response = await postResponses(token, responsesBody());
     expect(response.status).toBe(200);
     const reader = response.body!.getReader();
     await reader.read();
@@ -712,8 +623,8 @@ describe('Responses route authentication and native streaming', () => {
     await control('responses-hold');
     const tokenA = await issueGrant('responses-sibling-a', [questions.responses]);
     const tokenB = await issueGrant('responses-sibling-b', [questions.responses]);
-    const responseA = await post(tokenA, '/v1/responses', responsesBody());
-    const responseB = await post(tokenB, '/v1/responses', responsesBody());
+    const responseA = await postResponses(tokenA, responsesBody());
+    const responseB = await postResponses(tokenB, responsesBody());
     const readerA = responseA.body!.getReader();
     const readerB = responseB.body!.getReader();
     await Promise.all([readerA.read(), readerB.read()]);
@@ -746,11 +657,10 @@ describe('Responses route authentication and native streaming', () => {
     await control('responses-success');
     const token = await issueGrant('responses-pinned-replay', [questions.responses]);
 
-    const response = await post(
-      token,
-      '/v1/responses',
-      responsesSecondTurnFixture as unknown as Record<string, unknown>,
-    );
+    const response = await postResponses(token, {
+      ...(responsesSecondTurnFixture as unknown as Record<string, unknown>),
+      model: questions.responses.upstreamModel,
+    });
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('event: response.completed');
 
@@ -779,7 +689,7 @@ describe('Responses route authentication and native streaming', () => {
     for (const [scenario, jobId] of scenarios) {
       await control(scenario);
       const token = await issueGrant(jobId, [questions.responses]);
-      const response = await post(token, '/v1/responses', responsesBody());
+      const response = await postResponses(token, responsesBody());
       expect(response.status).toBe(200);
       const text = await readUntilFailure(response);
       expect(text).not.toContain('event: response.completed');
@@ -798,7 +708,7 @@ describe('Responses route authentication and native streaming', () => {
   it('withholds response.completed after a revoke seals the pending row midstream', async () => {
     await control('responses-hold');
     const token = await issueGrant('responses-revoke-midstream', [questions.responses]);
-    const response = await post(token, '/v1/responses', responsesBody());
+    const response = await postResponses(token, responsesBody());
     const reader = response.body!.getReader();
     await reader.read();
 
@@ -825,7 +735,7 @@ describe('Responses route authentication and native streaming', () => {
       unterminatedBytes: MAX_RESPONSES_TERMINAL_BYTES + 70 * 1024,
     });
     const token = await issueGrant('responses-unterminated-frame', [questions.responses]);
-    const response = await post(token, '/v1/responses', responsesBody());
+    const response = await postResponses(token, responsesBody());
     expect(response.status).toBe(200);
     await expect(readUntilFailure(response)).resolves.not.toContain('event: response.completed');
     await expect(
@@ -833,7 +743,7 @@ describe('Responses route authentication and native streaming', () => {
     ).resolves.toMatchObject({ models: [{ requests: 1, incompleteRequests: 1 }] });
   });
 
-  it('records the sent and upstream-reported Responses effort through a tool turn', async () => {
+  it('records sent as unobserved while retaining the upstream-reported Responses effort', async () => {
     await control('responses-effort-echo');
     const token = await issueGrant('responses-effort-detail', [
       {
@@ -842,13 +752,13 @@ describe('Responses route authentication and native streaming', () => {
       },
     ]);
 
-    const response = await post(token, '/v1/responses', responsesBody());
+    const response = await postResponses(token, responsesBody());
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('event: response.completed');
 
     const [upstream] = (await upstreamState()).requests;
     const body = JSON.parse(upstream!.body) as Record<string, unknown>;
-    expect(body.reasoning).toEqual({ effort: 'low' });
+    expect(body.reasoning).toEqual({ effort: 'high' });
     expect(body.input).toEqual(responsesBody().input);
     expect(body.tools).toEqual(responsesBody().tools);
 
@@ -870,8 +780,8 @@ describe('Responses route authentication and native streaming', () => {
           attempts: [
             {
               attempt: 1,
-              sent: { reasoning: { effort: 'low' } },
-              reported: { reasoning: { effort: 'low' } },
+              sent: null,
+              reported: { reasoning: { effort: 'high' } },
               result: 'complete',
             },
           ],
@@ -889,7 +799,7 @@ describe('Responses route authentication and native streaming', () => {
         effort: { name: 'low', controls: { reasoning: { effort: 'low' } } },
       },
     ]);
-    const response = await post(token, '/v1/responses', responsesBody());
+    const response = await postResponses(token, responsesBody());
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('event: response.completed');
 
@@ -902,7 +812,7 @@ describe('Responses route authentication and native streaming', () => {
       attempts: [
         {
           attempt: 1,
-          sent: { reasoning: { effort: 'low' } },
+          sent: null,
           reported: null,
           result: 'complete',
         },
@@ -943,7 +853,7 @@ describe('Responses route authentication and native streaming', () => {
         effort: { name: 'low', controls: { reasoning: { effort: 'low' } } },
       },
     ]);
-    const response = await post(token, '/v1/responses', responsesBody());
+    const response = await postResponses(token, responsesBody());
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('event: response.completed');
 
@@ -956,7 +866,7 @@ describe('Responses route authentication and native streaming', () => {
       attempts: [
         {
           attempt: 1,
-          sent: { reasoning: { effort: 'low' } },
+          sent: null,
           reported: null,
           result: 'complete',
         },
@@ -965,16 +875,16 @@ describe('Responses route authentication and native streaming', () => {
     await runtime.INFERENCE.revoke({ jobId: 'responses-effort-unrecognized' });
   });
 
-  it('records only allowlisted Responses controls sent from a Default route', async () => {
+  it('records every sent control as unobserved while retaining reported controls', async () => {
     await control('responses-effort-echo');
     const token = await issueGrant('responses-effort-passthrough', [questions.responses]);
-    const forwarded = await post(token, '/v1/responses', {
+    const forwarded = await postResponses(token, {
       ...responsesBody(),
       reasoning: { effort: 'high', summary: 'auto' },
     });
     expect(forwarded.status).toBe(200);
     await forwarded.text();
-    const unknown = await post(token, '/v1/responses', {
+    const unknown = await postResponses(token, {
       ...responsesBody(),
       reasoning: { effort: 'extreme', summary: 'auto' },
     });
@@ -982,7 +892,7 @@ describe('Responses route authentication and native streaming', () => {
     await unknown.text();
     const omitted: Record<string, unknown> = { ...responsesBody() };
     delete omitted.reasoning;
-    const absent = await post(token, '/v1/responses', omitted);
+    const absent = await postResponses(token, omitted);
     expect(absent.status).toBe(200);
     await absent.text();
 
@@ -990,7 +900,7 @@ describe('Responses route authentication and native streaming', () => {
       jobId: 'responses-effort-passthrough',
     });
     expect(details?.requests.map((request) => request.attempts[0]?.sent)).toEqual([
-      { reasoning: { effort: 'high' } },
+      null,
       null,
       null,
     ]);
@@ -1010,7 +920,7 @@ describe('Responses route authentication and native streaming', () => {
         effort: { name: 'low', controls: { reasoning: { effort: 'low' } } },
       },
     ]);
-    const response = await post(token, '/v1/responses', responsesBody());
+    const response = await postResponses(token, responsesBody());
     expect(response.status).toBe(200);
     await expect(response.text()).rejects.toThrow();
 
@@ -1022,7 +932,7 @@ describe('Responses route authentication and native streaming', () => {
       attempts: [
         {
           attempt: 1,
-          sent: { reasoning: { effort: 'low' } },
+          sent: null,
           reported: { reasoning: { effort: 'max' } },
           result: 'incomplete',
         },
@@ -1042,11 +952,11 @@ describe('Responses route authentication and native streaming', () => {
   it('filters request details by route across a mixed-protocol job', async () => {
     const token = await issueGrant('responses-mixed-routes', [questions.responses, questions.chat]);
     await control('responses-success');
-    const responsesResponse = await post(token, '/v1/responses', responsesBody());
+    const responsesResponse = await postResponses(token, responsesBody());
     expect(responsesResponse.status).toBe(200);
     await responsesResponse.text();
     await control('success');
-    const chatResponse = await post(token, '/v1/chat/completions', {
+    const chatResponse = await post(token, chatPath(questions.chat.routeId), {
       model: questions.chat.routeId,
       messages: [],
     });
@@ -1128,22 +1038,24 @@ describe('Responses route authentication and native streaming', () => {
       questions.chat,
     ]);
 
-    const responsesOnChat = await post(token, '/v1/responses', {
-      ...responsesBody(),
-      model: questions.chat.routeId,
-    });
+    const responsesOnChat = await postResponses(
+      token,
+      { ...responsesBody(), model: questions.chat.routeId },
+      questions.chat.routeId,
+    );
     expect(responsesOnChat.status).toBe(403);
 
-    const chatOnResponses = await post(token, '/v1/chat/completions', {
+    const chatOnResponses = await post(token, chatPath(questions.responses.routeId), {
       model: questions.responses.routeId,
       messages: [],
     });
     expect(chatOnResponses.status).toBe(403);
 
-    const ungranted = await post(token, '/v1/responses', {
-      ...responsesBody(),
-      model: 'not-granted',
-    });
+    const ungranted = await postResponses(
+      token,
+      { ...responsesBody(), model: 'not-granted' },
+      'not-granted',
+    );
     expect(ungranted.status).toBe(403);
 
     expect((await upstreamState()).requests).toHaveLength(0);

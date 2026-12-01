@@ -40,8 +40,6 @@ export interface ProtocolStreamAdapter {
     readonly grant: AuthenticatedGrant;
     readonly route: FrozenRoute;
   }): Record<string, string>;
-  /** The allowlisted effort control present on the actual outbound body. */
-  sentEffort?(body: Record<string, unknown>): RouteEffortControls | null;
   observe(frame: SseFrame): StreamObservationDetails;
   encode(frame: SseFrame): Uint8Array;
   /** Create a fresh adapter for one request when observation is stateful. */
@@ -54,7 +52,6 @@ export interface ProtocolStreamOptions {
   readonly gateway: GatewayConfig;
   readonly grant: AuthenticatedGrant;
   readonly route: FrozenRoute;
-  readonly body: Record<string, unknown>;
   readonly request: Request;
   readonly waitUntil: (task: Promise<unknown>) => void;
   readonly adapter: ProtocolStreamAdapter;
@@ -97,10 +94,9 @@ const headersFor = (
 
 export const relayProtocolStream = (options: ProtocolStreamOptions): Effect.Effect<Response> =>
   Effect.gen(function* () {
-    const { database, requestId, gateway, grant, route, body, request, waitUntil } = options;
+    const { database, requestId, gateway, grant, route, request, waitUntil } = options;
     const adapter = options.adapter.create?.() ?? options.adapter;
     const fetchUpstream = options.fetch ?? globalThis.fetch;
-    const sentEffort = adapter.sentEffort?.(body) ?? null;
     let reportedEffort: RouteEffortControls | null = null;
     const controller = new AbortController();
     const usage: { -readonly [K in keyof UpstreamUsage]: UpstreamUsage[K] } = {
@@ -127,7 +123,7 @@ export const relayProtocolStream = (options: ProtocolStreamOptions): Effect.Effe
       generation: route.effortGeneration ?? null,
       fallback: null,
       reason: null,
-      attempts: [{ attempt: 1, sent: sentEffort, reported: reportedEffort, result }],
+      attempts: [{ attempt: 1, sent: null, reported: reportedEffort, result }],
     });
     const persistPartial = async (): Promise<boolean> => {
       try {
@@ -192,7 +188,7 @@ export const relayProtocolStream = (options: ProtocolStreamOptions): Effect.Effe
         fetchUpstream(gatewayUrl(gateway, route.providerSlug, adapter.upstreamPath(route)), {
           method: 'POST',
           headers: headersFor(adapter, gateway, grant, route),
-          body: JSON.stringify(body),
+          body: request.body,
           signal: controller.signal,
           redirect: 'manual',
         }),

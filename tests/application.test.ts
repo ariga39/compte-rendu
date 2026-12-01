@@ -75,7 +75,13 @@ it('issues a relay grant only to the Runner owning the frozen review routes', as
         kind: 'issued' as const,
         token: 'test-grant',
         expiresAt: '2030-01-01T00:00:00Z',
-        descriptors: [{ routeId: 'provider/original', profile: 'chat' as const }],
+        descriptors: [
+          {
+            routeId: 'provider/original',
+            profile: 'chat' as const,
+            upstreamModel: 'original-native',
+          },
+        ],
       }),
       revoke: async () => ({ kind: 'revoked' as const }),
       usage: async () => null,
@@ -126,7 +132,9 @@ it('issues a relay grant only to the Runner owning the frozen review routes', as
     expect(await issued.json()).toEqual({
       token: 'test-grant',
       expiresAt: '2030-01-01T00:00:00Z',
-      descriptors: [{ routeId: 'provider/original', profile: 'chat' }],
+      descriptors: [
+        { routeId: 'provider/original', profile: 'chat', upstreamModel: 'original-native' },
+      ],
     });
   } finally {
     database.close();
@@ -160,7 +168,13 @@ it('issues a versioned relay grant with only frozen client descriptors', async (
           kind: 'issued' as const,
           token: 'v2-token',
           expiresAt: '2030-01-01T00:00:00Z',
-          descriptors: [{ routeId: 'provider/original', profile: 'responses' as const }],
+          descriptors: [
+            {
+              routeId: 'provider/original',
+              profile: 'responses' as const,
+              upstreamModel: 'original-native',
+            },
+          ],
         };
       },
       revoke: async () => ({ kind: 'revoked' as const }),
@@ -216,7 +230,9 @@ it('issues a versioned relay grant with only frozen client descriptors', async (
     expect(await issued.json()).toEqual({
       token: 'v2-token',
       expiresAt: '2030-01-01T00:00:00Z',
-      descriptors: [{ routeId: 'provider/original', profile: 'responses' }],
+      descriptors: [
+        { routeId: 'provider/original', profile: 'responses', upstreamModel: 'original-native' },
+      ],
     });
     expect(issuedV2).toEqual([
       {
@@ -266,7 +282,13 @@ it('returns the stored 503 when Runner LLM control reads malformed configuration
           kind: 'issued' as const,
           token: 'token',
           expiresAt: '2030-01-01T00:00:00Z',
-          descriptors: [{ routeId: 'provider/original', profile: 'chat' as const }],
+          descriptors: [
+            {
+              routeId: 'provider/original',
+              profile: 'chat' as const,
+              upstreamModel: 'original-native',
+            },
+          ],
         };
       },
       revoke: async () => ({ kind: 'revoked' as const }),

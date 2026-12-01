@@ -101,14 +101,18 @@ const issue = async (jobId: string, routes = snapshot.routes) => {
   return result.token;
 };
 
-const request = (token: string, body: Record<string, unknown>) =>
-  runtime.INFERENCE.fetch(
-    new Request('https://inference.internal/v1/chat/completions', {
+const chatPath = (routeId: string) => `/v1/routes/${routeId}/chat/completions`;
+
+const request = (token: string, body: Record<string, unknown>) => {
+  const routeId = typeof body.model === 'string' ? body.model : 'deepseek-review';
+  return runtime.INFERENCE.fetch(
+    new Request(`https://inference.internal${chatPath(routeId)}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
     }),
   );
+};
 
 const waitFor = async (predicate: () => boolean | Promise<boolean>, timeoutMs = 3_000) => {
   const startedAt = Date.now();
@@ -196,18 +200,122 @@ describe('Inference Worker runtime boundaries', () => {
         latestIssueDeadline: (await d1Now()) + 60_000,
       });
       if (issued.kind !== 'issued') throw new Error('grant unavailable');
+      expect(issued.descriptors[0]).toMatchObject({
+        routeId,
+        upstreamModel: 'deepseek-v4-flash',
+        effort: { name: 'high', controls: { reasoning_effort: 'high' } },
+      });
       // A later settings edit must not invalidate the already-frozen admission.
       await runtime.RELAY_DB.prepare(
         "UPDATE catalog_routes SET efforts_json = '[]' WHERE route_id = ?",
       )
         .bind(routeId)
         .run();
-      const response = await request(issued.token, { model: routeId, messages: [] });
+      const response = await request(issued.token, {
+        model: routeId,
+        messages: [],
+        reasoning_effort: 'high',
+      });
       expect(response.status).toBe(200);
       await response.text();
       expect(JSON.parse((await upstreamState()).requests[0]!.body).reasoning_effort).toBe('high');
       await runtime.INFERENCE.revoke({ jobId: 'runtime-frozen-effort' });
     } finally {
+      await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
+        .bind(routeId)
+        .run();
+    }
+  });
+
+  it('rejects route ids with standalone dot segments at grant creation', async () => {
+    await runtime.RELAY_DB.prepare(
+      `INSERT OR REPLACE INTO catalog_routes
+        (route_id, upstream_model, provider_slug, credential_alias, profile)
+       VALUES (?, 'dot-native', 'review-provider', 'review-alias', 'chat')`,
+    )
+      .bind('dotted/../route')
+      .run();
+    try {
+      await expect(
+        runtime.INFERENCE.issueV2({
+          jobId: 'runtime-dot-route',
+          snapshot: { routes: ['dotted/../route'] },
+          latestIssueDeadline: (await d1Now()) + 60_000,
+        }),
+      ).resolves.toEqual({ kind: 'invalid' });
+      await expect(
+        runtime.INFERENCE.issueV2({
+          jobId: 'runtime-dot-inside-segment',
+          snapshot: { routes: ['deepseek-review'] },
+          latestIssueDeadline: (await d1Now()) + 60_000,
+        }),
+      ).resolves.toMatchObject({ kind: 'issued' });
+    } finally {
+      await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
+        .bind('dotted/../route')
+        .run();
+      await runtime.INFERENCE.revoke({ jobId: 'runtime-dot-inside-segment' });
+    }
+  });
+
+  it('does not stamp shared fallback state into a new request', async () => {
+    const routeId = 'no/fallback';
+    await runtime.RELAY_DB.prepare(
+      `INSERT OR REPLACE INTO catalog_routes
+        (route_id, upstream_model, provider_slug, credential_alias, profile)
+       VALUES (?, 'no-fallback-native', 'review-provider', 'review-alias', 'chat')`,
+    )
+      .bind(routeId)
+      .run();
+    await runtime.RELAY_DB.prepare(
+      `INSERT OR REPLACE INTO route_effort_state (route_id, generation, fallback_at, reason)
+       VALUES (?, 0, ?, 'historical fallback')`,
+    )
+      .bind(routeId, Date.now())
+      .run();
+    await control('success');
+    try {
+      const issued = await runtime.INFERENCE.issueV2({
+        jobId: 'runtime-no-shared-fallback',
+        snapshot: {
+          routes: [routeId],
+          efforts: [
+            {
+              routeId,
+              name: 'high',
+              generation: 0,
+              controls: { reasoning_effort: 'high' },
+            },
+          ],
+        },
+        latestIssueDeadline: (await d1Now()) + 60_000,
+      });
+      if (issued.kind !== 'issued') throw new Error('grant unavailable');
+      const response = await request(issued.token, { model: routeId, messages: [] });
+      expect(response.status).toBe(200);
+      await response.text();
+      const row = await runtime.RELAY_DB.prepare(
+        `SELECT effort_fallback_at, effort_fallback_reason, effort_name, effort_generation
+         FROM inference_requests WHERE job_id = ?`,
+      )
+        .bind('runtime-no-shared-fallback')
+        .first<{
+          readonly effort_fallback_at: number | null;
+          readonly effort_fallback_reason: string | null;
+          readonly effort_name: string | null;
+          readonly effort_generation: number | null;
+        }>();
+      expect(row).toEqual({
+        effort_fallback_at: null,
+        effort_fallback_reason: null,
+        effort_name: 'high',
+        effort_generation: 0,
+      });
+      await runtime.INFERENCE.revoke({ jobId: 'runtime-no-shared-fallback' });
+    } finally {
+      await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
+        .bind(routeId)
+        .run();
       await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
         .bind(routeId)
         .run();
@@ -345,7 +453,10 @@ describe('Inference Worker runtime boundaries', () => {
       descriptors: [{ routeId: 'deepseek-review', profile: 'chat' }],
     });
     if (issued.kind !== 'issued') throw new Error('expected an issued grant');
-    expect(issued.descriptors[0]).not.toHaveProperty('upstreamModel');
+    expect(issued.descriptors[0]).toMatchObject({
+      routeId: 'deepseek-review',
+      upstreamModel: 'deepseek-review-native',
+    });
     await expect(runtime.INFERENCE.revoke({ jobId: 'runtime-rpc-v2' })).resolves.toEqual({
       kind: 'revoked',
     });
@@ -426,6 +537,8 @@ describe('Inference Worker public streaming', () => {
       model: 'deepseek-review',
       messages: [{ role: 'user', content: 'Review this change' }],
       tools: [{ type: 'function', function: { name: 'submit_review', parameters: {} } }],
+      stream: true,
+      store: false,
     });
 
     expect(response.status).toBe(200);
@@ -447,7 +560,7 @@ describe('Inference Worker public streaming', () => {
     expect(upstream.headers['cf-aig-byok-alias']).toBe('review-alias');
     expect(upstream.headers.authorization).toBeUndefined();
     const body = JSON.parse(upstream.body) as Record<string, unknown>;
-    expect(body.model).toBe('deepseek-review-native');
+    expect(body.model).toBe('deepseek-review');
     expect(body.stream).toBe(true);
     expect(body.store).toBe(false);
     expect(body.messages).toEqual([{ role: 'user', content: 'Review this change' }]);
@@ -475,83 +588,36 @@ describe('Inference Worker public streaming', () => {
     });
   });
 
-  it('rejects hosted, remote and stateful Chat capabilities before upstream', async () => {
+  it('forwards hosted, remote and stateful Chat fields without relay validation', async () => {
     await control('success');
-    const token = await issue('runtime-chat-rejections', ['deepseek-review']);
-    const base = {
+    const token = await issue('runtime-chat-passthrough', ['deepseek-review']);
+    const body = {
       model: 'deepseek-review',
-      messages: [{ role: 'user', content: 'Review this change' }],
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: 'https://remote.example' } }],
+        },
+      ],
+      tools: [{ type: 'web_search_preview' }],
+      tool_choice: { type: 'web_search_preview' },
+      web_search_options: {},
+      previous_response_id: 'resp_1',
+      mcp_servers: [{ url: 'https://remote.example' }],
+      store: true,
+      stream: false,
     };
-    const invalid: readonly [string, Record<string, unknown>][] = [
-      ['hosted web search tool', { ...base, tools: [{ type: 'web_search_preview' }] }],
-      [
-        'non-function local tool',
-        { ...base, tools: [{ type: 'custom', custom: { name: 'submit_review' } }] },
-      ],
-      ['hosted tool selection', { ...base, tool_choice: { type: 'web_search_preview' } }],
-      [
-        'remote image content part',
-        {
-          ...base,
-          messages: [
-            {
-              role: 'user',
-              content: [{ type: 'image_url', image_url: { url: 'https://remote.example' } }],
-            },
-          ],
-        },
-      ],
-      [
-        'provider file content part',
-        {
-          ...base,
-          messages: [{ role: 'user', content: [{ type: 'file', file: { file_id: 'file_1' } }] }],
-        },
-      ],
-      [
-        'input audio content part',
-        {
-          ...base,
-          messages: [
-            {
-              role: 'user',
-              content: [{ type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } }],
-            },
-          ],
-        },
-      ],
-      [
-        'prior provider-stored audio reference',
-        {
-          ...base,
-          messages: [
-            {
-              role: 'assistant',
-              content: 'Earlier audio response',
-              audio: { id: 'audio_1' },
-            },
-          ],
-        },
-      ],
-      ['hosted web search options', { ...base, web_search_options: {} }],
-      ['previous response lookup', { ...base, previous_response_id: 'resp_1' }],
-      ['server conversation', { ...base, conversation: 'conv_1' }],
-      ['hosted MCP servers', { ...base, mcp_servers: [{ url: 'https://remote.example' }] }],
-      ['server container', { ...base, container: 'cntr_1' }],
-      ['provider content cache', { ...base, cachedContent: 'cached-content' }],
-      ['provider file ids', { ...base, file_ids: ['file_1'] }],
-      ['stored response', { ...base, store: true }],
-      ['non-streaming', { ...base, stream: false }],
-    ];
 
-    for (const [name, body] of invalid) {
-      const response = await request(token, body);
-      expect(response.status, name).toBe(400);
-    }
-    expect((await upstreamState()).requests).toHaveLength(0);
+    const response = await request(token, body);
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const [upstream] = (await upstreamState()).requests;
+    expect(JSON.parse(upstream!.body)).toEqual(body);
+    await runtime.INFERENCE.revoke({ jobId: 'runtime-chat-passthrough' });
   });
 
-  it('passes benign Chat fields and local tool definitions through', async () => {
+  it('passes benign Chat fields and local tool definitions through unchanged', async () => {
     await control('success');
     const token = await issue('runtime-chat-benign-fields', ['deepseek-review']);
     const messages = [
@@ -616,14 +682,19 @@ describe('Inference Worker public streaming', () => {
       },
     };
 
-    const response = await request(token, { model: 'deepseek-review', ...harmless });
+    const response = await request(token, {
+      model: 'deepseek-review',
+      stream: true,
+      store: false,
+      ...harmless,
+    });
     expect(response.status).toBe(200);
     await response.text();
 
     const [upstream] = (await upstreamState()).requests;
     const body = JSON.parse(upstream!.body) as Record<string, unknown>;
     for (const [key, value] of Object.entries(harmless)) expect(body[key], key).toEqual(value);
-    expect(body.model).toBe('deepseek-review-native');
+    expect(body.model).toBe('deepseek-review');
     expect(body.store).toBe(false);
     expect(body.stream).toBe(true);
   });
@@ -652,22 +723,22 @@ describe('Inference Worker public streaming', () => {
     await runtime.INFERENCE.revoke({ jobId: 'runtime-chat-inline-image' });
   }, 30_000);
 
-  it('keeps malformed JSON rejected without calling upstream', async () => {
+  it('forwards a malformed JSON body without parsing it in the relay', async () => {
     await control('success');
     const token = await issue('runtime-malformed-json', ['deepseek-review']);
+    const raw = '{"model":"deepseek-review",';
     const response = await runtime.INFERENCE.fetch(
-      new Request('https://inference.internal/v1/chat/completions', {
+      new Request(`https://inference.internal${chatPath('deepseek-review')}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: '{"model":"deepseek-review",',
+        body: raw,
       }),
     );
 
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({
-      error: { message: 'invalid request' },
-    });
-    expect((await upstreamState()).requests).toHaveLength(0);
+    expect(response.status).toBe(200);
+    await response.text();
+    expect((await upstreamState()).requests[0]!.body).toBe(raw);
+    await runtime.INFERENCE.revoke({ jobId: 'runtime-malformed-json' });
   });
 
   it('round-trips UTF-8 split inside a code point across upstream chunks', async () => {
@@ -719,7 +790,7 @@ describe('Inference Worker public streaming', () => {
       const upstream = (await upstreamState()).requests[0]!;
       expect(upstream.url).toContain('/custom-review-provider/chat/completions');
       expect(upstream.headers['cf-aig-byok-alias']).toBe('review-alias');
-      expect((JSON.parse(upstream.body) as { model: string }).model).toBe('other-review-native');
+      expect((JSON.parse(upstream.body) as { model: string }).model).toBe('other-review');
     } finally {
       await runtime.RELAY_DB.prepare(
         `UPDATE catalog_routes
@@ -732,7 +803,7 @@ describe('Inference Worker public streaming', () => {
     }
   });
 
-  it('injects the route effort over a conflicting client reasoning setting', async () => {
+  it('forwards the caller reasoning setting without relay rewriting', async () => {
     await control('success');
     await runtime.RELAY_DB.prepare('UPDATE catalog_routes SET efforts_json = ? WHERE route_id = ?')
       .bind(
@@ -767,11 +838,11 @@ describe('Inference Worker public streaming', () => {
     await response.text();
 
     const body = JSON.parse((await upstreamState()).requests[0]!.body) as Record<string, unknown>;
-    expect(body.reasoning_effort).toBe('high');
+    expect(body.reasoning_effort).toBe('low');
     await runtime.INFERENCE.revoke({ jobId: 'runtime-effort-injection' });
   });
 
-  it('injects the MiMo off control when the client sends no thinking fields', async () => {
+  it('does not inject thinking controls into a request that omits them', async () => {
     await control('success');
     await runtime.RELAY_DB.prepare('UPDATE catalog_routes SET efforts_json = ? WHERE route_id = ?')
       .bind(
@@ -805,291 +876,13 @@ describe('Inference Worker public streaming', () => {
       expect(response.status).toBe(200);
       await response.text();
       const body = JSON.parse((await upstreamState()).requests[0]!.body) as Record<string, unknown>;
-      expect(body.thinking).toEqual({ type: 'disabled' });
-      expect(body.reasoning_effort).toBeUndefined();
+      expect(body.thinking).toBeUndefined();
+      expect(body.reasoning_effort).toBe('low');
       await runtime.INFERENCE.revoke({ jobId: 'runtime-mimo-off' });
     } finally {
       await runtime.RELAY_DB.prepare(
         "UPDATE catalog_routes SET efforts_json = '[]' WHERE route_id IN ('deepseek-review', 'step-review')",
       ).run();
-    }
-  });
-
-  it('falls back once on the verified DeepSeek rejection, then reuses the default', async () => {
-    const routeId = 'fallback/deepseek';
-    await runtime.RELAY_DB.prepare(
-      `INSERT OR REPLACE INTO catalog_routes
-        (route_id, upstream_model, provider_slug, credential_alias, profile, efforts_json)
-       VALUES (?, 'deepseek-v4-flash', 'review-provider', 'review-alias', 'chat', ?)`,
-    )
-      .bind(
-        routeId,
-        JSON.stringify([{ name: 'minimal', controls: { reasoning_effort: 'minimal' } }]),
-      )
-      .run();
-    await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-      .bind(routeId)
-      .run();
-    await control('deepseek-reject-minimal');
-    try {
-      const issueEffort = async (jobId: string, generation: number, name: string) => {
-        const controls =
-          name === 'minimal'
-            ? { reasoning_effort: 'minimal' as const }
-            : { reasoning_effort: 'high' as const };
-        const issued = await runtime.INFERENCE.issueV2({
-          jobId,
-          snapshot: {
-            routes: [routeId],
-            efforts: [{ routeId, name, generation, controls }],
-          },
-          latestIssueDeadline: (await d1Now()) + 60_000,
-        });
-        if (issued.kind !== 'issued') throw new Error(`grant unavailable: ${issued.kind}`);
-        return issued.token;
-      };
-
-      const messages = [
-        { role: 'assistant', content: 'Checking', reasoning_content: 'private reasoning' },
-        { role: 'tool', tool_call_id: 'call-1', content: 'tool result' },
-      ];
-      const tools = [{ type: 'function', function: { name: 'inspect', parameters: {} } }];
-      const first = await issueEffort('runtime-fallback-first', 0, 'minimal');
-      const firstResponse = await request(first, {
-        model: routeId,
-        messages,
-        tools,
-        reasoning_effort: 'high',
-      });
-      expect(firstResponse.status).toBe(200);
-      expect(await firstResponse.text()).toContain('[DONE]');
-      const afterFirst = await upstreamState();
-      expect(afterFirst.requests).toHaveLength(2);
-      expect(JSON.parse(afterFirst.requests[0]!.body).reasoning_effort).toBe('minimal');
-      const retryBody = JSON.parse(afterFirst.requests[1]!.body) as Record<string, unknown>;
-      expect(retryBody.reasoning_effort).toBeUndefined();
-      expect(retryBody.thinking).toBeUndefined();
-      expect(retryBody.messages).toEqual(messages);
-      expect(retryBody.tools).toEqual(tools);
-
-      await expect(
-        runtime.INFERENCE.usage({ jobId: 'runtime-fallback-first' }),
-      ).resolves.toMatchObject({
-        efforts: [
-          {
-            route: routeId,
-            selected: 'minimal',
-            generation: 0,
-            outcomes: [
-              {
-                kind: 'switched',
-                reason: 'upstream rejected reasoning_effort',
-                requests: 1,
-              },
-            ],
-          },
-        ],
-      });
-      const details = await runtime.INFERENCE.effortDetails({
-        jobId: 'runtime-fallback-first',
-      });
-      expect(details?.requests[0]?.attempts).toEqual([
-        {
-          attempt: 1,
-          sent: { reasoning_effort: 'minimal' },
-          reported: null,
-          result: 'rejected',
-        },
-        { attempt: 2, sent: null, reported: null, result: 'complete' },
-      ]);
-
-      const sharedCount = (await upstreamState()).requests.length;
-      const second = await issueEffort('runtime-fallback-shared', 0, 'high');
-      const sharedResponse = await request(second, {
-        model: routeId,
-        messages: [],
-        reasoning_effort: 'high',
-      });
-      expect(sharedResponse.status).toBe(200);
-      await sharedResponse.text();
-      const sharedRequests = (await upstreamState()).requests.slice(sharedCount);
-      expect(sharedRequests).toHaveLength(1);
-      expect(
-        (JSON.parse(sharedRequests[0]!.body) as Record<string, unknown>).reasoning_effort,
-      ).toBeUndefined();
-      await expect(
-        runtime.INFERENCE.usage({ jobId: 'runtime-fallback-shared' }),
-      ).resolves.toMatchObject({
-        efforts: [
-          { route: routeId, selected: 'high', generation: 0, outcomes: [{ kind: 'shared' }] },
-        ],
-      });
-      const states = await runtime.INFERENCE.effortStates();
-      expect(
-        (states.routes as readonly Record<string, unknown>[]).find(
-          (entry) => entry.routeId === routeId,
-        ),
-      ).toMatchObject({
-        routeId,
-        generation: 0,
-        reason: 'upstream rejected reasoning_effort',
-      });
-
-      await control('success');
-      const resetCount = (await upstreamState()).requests.length;
-      const reset = await issueEffort('runtime-fallback-reset', 1, 'high');
-      const resetResponse = await request(reset, { model: routeId, messages: [] });
-      expect(resetResponse.status).toBe(200);
-      await resetResponse.text();
-      const resetRequests = (await upstreamState()).requests.slice(resetCount);
-      expect(JSON.parse(resetRequests[0]!.body).reasoning_effort).toBe('high');
-
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-fallback-first' });
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-fallback-shared' });
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-fallback-reset' });
-    } finally {
-      await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-        .bind(routeId)
-        .run();
-      await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
-        .bind(routeId)
-        .run();
-    }
-  });
-
-  it('does not retry a generic 400 or a non-DeepSeek route', async () => {
-    const genericRoute = 'fallback/generic';
-    const otherRoute = 'fallback/other';
-    await runtime.RELAY_DB.prepare(
-      `INSERT OR REPLACE INTO catalog_routes
-        (route_id, upstream_model, provider_slug, credential_alias, profile, efforts_json)
-       VALUES (?, 'deepseek-v4-flash', 'review-provider', 'review-alias', 'chat', ?)`,
-    )
-      .bind(
-        genericRoute,
-        JSON.stringify([{ name: 'minimal', controls: { reasoning_effort: 'minimal' } }]),
-      )
-      .run();
-    await runtime.RELAY_DB.prepare(
-      `INSERT OR REPLACE INTO catalog_routes
-        (route_id, upstream_model, provider_slug, credential_alias, profile, efforts_json)
-       VALUES (?, 'mimo-v2.6-flash', 'review-provider', 'review-alias', 'chat', ?)`,
-    )
-      .bind(
-        otherRoute,
-        JSON.stringify([{ name: 'off', controls: { thinking: { type: 'disabled' } } }]),
-      )
-      .run();
-    await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id IN (?, ?)')
-      .bind(genericRoute, otherRoute)
-      .run();
-    try {
-      await control('deepseek-reject-generic');
-      const generic = await runtime.INFERENCE.issueV2({
-        jobId: 'runtime-fallback-generic',
-        snapshot: {
-          routes: [genericRoute],
-          efforts: [
-            {
-              routeId: genericRoute,
-              name: 'minimal',
-              generation: 0,
-              controls: { reasoning_effort: 'minimal' },
-            },
-          ],
-        },
-        latestIssueDeadline: (await d1Now()) + 60_000,
-      });
-      if (generic.kind !== 'issued') throw new Error('grant unavailable');
-      const before = (await upstreamState()).requests.length;
-      const response = await request(generic.token, { model: genericRoute, messages: [] });
-      expect(response.status).toBe(400);
-      expect((await upstreamState()).requests).toHaveLength(before + 1);
-
-      await control('other-model-reject');
-      const other = await runtime.INFERENCE.issueV2({
-        jobId: 'runtime-fallback-other',
-        snapshot: {
-          routes: [otherRoute],
-          efforts: [
-            {
-              routeId: otherRoute,
-              name: 'off',
-              generation: 0,
-              controls: { thinking: { type: 'disabled' } },
-            },
-          ],
-        },
-        latestIssueDeadline: (await d1Now()) + 60_000,
-      });
-      if (other.kind !== 'issued') throw new Error('grant unavailable');
-      const otherBefore = (await upstreamState()).requests.length;
-      const otherResponse = await request(other.token, { model: otherRoute, messages: [] });
-      expect(otherResponse.status).toBe(400);
-      expect((await upstreamState()).requests).toHaveLength(otherBefore + 1);
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-fallback-generic' });
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-fallback-other' });
-    } finally {
-      await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id IN (?, ?)')
-        .bind(genericRoute, otherRoute)
-        .run();
-      await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id IN (?, ?)')
-        .bind(genericRoute, otherRoute)
-        .run();
-    }
-  });
-
-  it('sends at most one retry when revoke lands between attempts', async () => {
-    const routeId = 'fallback/revoked';
-    await runtime.RELAY_DB.prepare(
-      `INSERT OR REPLACE INTO catalog_routes
-        (route_id, upstream_model, provider_slug, credential_alias, profile, efforts_json)
-       VALUES (?, 'deepseek-v4-flash', 'review-provider', 'review-alias', 'chat', ?)`,
-    )
-      .bind(
-        routeId,
-        JSON.stringify([{ name: 'minimal', controls: { reasoning_effort: 'minimal' } }]),
-      )
-      .run();
-    await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-      .bind(routeId)
-      .run();
-    await control('deepseek-reject-minimal-delayed');
-    try {
-      const issued = await runtime.INFERENCE.issueV2({
-        jobId: 'runtime-fallback-revoked',
-        snapshot: {
-          routes: [routeId],
-          efforts: [
-            {
-              routeId,
-              name: 'minimal',
-              generation: 0,
-              controls: { reasoning_effort: 'minimal' },
-            },
-          ],
-        },
-        latestIssueDeadline: (await d1Now()) + 60_000,
-      });
-      if (issued.kind !== 'issued') throw new Error('grant unavailable');
-      const before = (await upstreamState()).requests.length;
-      const pending = request(issued.token, { model: routeId, messages: [] });
-      await waitFor(async () => (await upstreamState()).requests.length === before + 1);
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-fallback-revoked' });
-      await release();
-      const response = await pending;
-      expect(response.status).toBe(400);
-      expect((await upstreamState()).requests).toHaveLength(before + 1);
-      await expect(
-        runtime.INFERENCE.usage({ jobId: 'runtime-fallback-revoked' }),
-      ).resolves.toMatchObject({ models: [{ requests: 1, incompleteRequests: 1 }] });
-    } finally {
-      await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-        .bind(routeId)
-        .run();
-      await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
-        .bind(routeId)
-        .run();
     }
   });
 
@@ -1155,7 +948,7 @@ describe('Inference Worker public streaming', () => {
     }
   });
 
-  it('records a supported client control as sent when the route has no selected effort', async () => {
+  it('records sent as unobserved when the route has no selected effort', async () => {
     await control('success');
     const issued = await runtime.INFERENCE.issueV2({
       jobId: 'runtime-passthrough',
@@ -1175,7 +968,7 @@ describe('Inference Worker public streaming', () => {
     expect(details?.requests[0]?.attempts).toEqual([
       {
         attempt: 1,
-        sent: { reasoning_effort: 'low' },
+        sent: null,
         reported: null,
         result: 'complete',
       },
@@ -1183,73 +976,7 @@ describe('Inference Worker public streaming', () => {
     await runtime.INFERENCE.revoke({ jobId: 'runtime-passthrough' });
   });
 
-  it('keeps an older grant generation in fallback after a newer generation trips', async () => {
-    const routeId = 'fallback/generation';
-    await runtime.RELAY_DB.prepare(
-      `INSERT OR REPLACE INTO catalog_routes
-        (route_id, upstream_model, provider_slug, credential_alias, profile, efforts_json)
-       VALUES (?, 'deepseek-v4-flash', 'review-provider', 'review-alias', 'chat', ?)`,
-    )
-      .bind(routeId, '[]')
-      .run();
-    await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-      .bind(routeId)
-      .run();
-    await control('deepseek-reject-minimal');
-    try {
-      const issue = async (jobId: string, generation: number, name: 'minimal' | 'high') => {
-        const controls =
-          name === 'minimal'
-            ? { reasoning_effort: 'minimal' as const }
-            : { reasoning_effort: 'high' as const };
-        const issued = await runtime.INFERENCE.issueV2({
-          jobId,
-          snapshot: {
-            routes: [routeId],
-            efforts: [{ routeId, generation, name, controls }],
-          },
-          latestIssueDeadline: (await d1Now()) + 60_000,
-        });
-        if (issued.kind !== 'issued') throw new Error('grant unavailable');
-        return issued.token;
-      };
-      const newer = await issue('runtime-generation-newer', 1, 'minimal');
-      const newerResponse = await request(newer, { model: routeId, messages: [] });
-      expect(newerResponse.status).toBe(200);
-      await newerResponse.text();
-      const state = await runtime.INFERENCE.effortStates();
-      expect(
-        (state.routes as readonly Record<string, unknown>[]).find(
-          (entry) => entry.routeId === routeId,
-        ),
-      ).toMatchObject({ generation: 1 });
-
-      const older = await issue('runtime-generation-older', 0, 'high');
-      const before = (await upstreamState()).requests.length;
-      const response = await request(older, {
-        model: routeId,
-        messages: [],
-        reasoning_effort: 'high',
-      });
-      expect(response.status).toBe(200);
-      await response.text();
-      const olderRequest = (await upstreamState()).requests[before];
-      expect(
-        (JSON.parse(olderRequest!.body) as Record<string, unknown>).reasoning_effort,
-      ).toBeUndefined();
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-generation-newer' });
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-generation-older' });
-    } finally {
-      await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-        .bind(routeId)
-        .run();
-      await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
-        .bind(routeId)
-        .run();
-    }
-  });
-
-  it('records only an explicit upstream control report, never reasoning tokens', async () => {
+  it('records only an explicit upstream control report and leaves sent unobserved', async () => {
     await control('effort-report');
     const issued = await runtime.INFERENCE.issueV2({
       jobId: 'runtime-effort-report',
@@ -1274,7 +1001,7 @@ describe('Inference Worker public streaming', () => {
     expect(details?.requests[0]?.attempts).toEqual([
       {
         attempt: 1,
-        sent: { reasoning_effort: 'high' },
+        sent: null,
         reported: { reasoning_effort: 'max' },
         result: 'complete',
       },
@@ -1364,123 +1091,6 @@ describe('Inference Worker public streaming', () => {
       await runtime.INFERENCE.revoke({ jobId: 'runtime-accounting-shared' });
     } finally {
       await dropFailure();
-      await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-        .bind(routeId)
-        .run();
-      await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
-        .bind(routeId)
-        .run();
-    }
-  });
-
-  it('suppresses the successful terminator when the first fallback settlement fails', async () => {
-    const routeId = 'fallback/settlement';
-    await runtime.RELAY_DB.prepare(
-      `INSERT OR REPLACE INTO catalog_routes
-        (route_id, upstream_model, provider_slug, credential_alias, profile, efforts_json)
-       VALUES (?, 'deepseek-v4-flash', 'review-provider', 'review-alias', 'chat', ?)`,
-    )
-      .bind(
-        routeId,
-        JSON.stringify([{ name: 'minimal', controls: { reasoning_effort: 'minimal' } }]),
-      )
-      .run();
-    await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-      .bind(routeId)
-      .run();
-    await runtime.RELAY_DB.prepare(
-      `CREATE TRIGGER fail_effort_completion
-       BEFORE UPDATE OF status ON inference_requests
-       WHEN NEW.status = 'complete'
-       BEGIN SELECT RAISE(ABORT, 'injected accounting failure'); END`,
-    ).run();
-    await control('deepseek-reject-minimal');
-    try {
-      const issued = await runtime.INFERENCE.issueV2({
-        jobId: 'runtime-settlement-failure',
-        snapshot: {
-          routes: [routeId],
-          efforts: [
-            {
-              routeId,
-              generation: 0,
-              name: 'minimal',
-              controls: { reasoning_effort: 'minimal' },
-            },
-          ],
-        },
-        latestIssueDeadline: (await d1Now()) + 60_000,
-      });
-      if (issued.kind !== 'issued') throw new Error('grant unavailable');
-      const response = await request(issued.token, { model: routeId, messages: [] });
-      expect(response.status).toBe(200);
-      await expect(response.text()).rejects.toThrow();
-      const state = await runtime.RELAY_DB.prepare(
-        'SELECT COUNT(*) AS count FROM route_effort_state WHERE route_id = ?',
-      )
-        .bind(routeId)
-        .first<{ readonly count: number }>();
-      expect(state?.count).toBe(0);
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-settlement-failure' });
-    } finally {
-      await runtime.RELAY_DB.prepare('DROP TRIGGER IF EXISTS fail_effort_completion').run();
-      await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-        .bind(routeId)
-        .run();
-      await runtime.RELAY_DB.prepare('DELETE FROM catalog_routes WHERE route_id = ?')
-        .bind(routeId)
-        .run();
-    }
-  });
-
-  it('suppresses the first fallback terminator on an actual revoke before completion', async () => {
-    const routeId = 'fallback/revoke-settlement';
-    await runtime.RELAY_DB.prepare(
-      `INSERT OR REPLACE INTO catalog_routes
-        (route_id, upstream_model, provider_slug, credential_alias, profile, efforts_json)
-       VALUES (?, 'deepseek-v4-flash', 'review-provider', 'review-alias', 'chat', ?)`,
-    )
-      .bind(
-        routeId,
-        JSON.stringify([{ name: 'minimal', controls: { reasoning_effort: 'minimal' } }]),
-      )
-      .run();
-    await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
-      .bind(routeId)
-      .run();
-    await control('deepseek-reject-minimal-then-hold');
-    try {
-      const issued = await runtime.INFERENCE.issueV2({
-        jobId: 'runtime-revoke-settlement',
-        snapshot: {
-          routes: [routeId],
-          efforts: [
-            {
-              routeId,
-              generation: 0,
-              name: 'minimal',
-              controls: { reasoning_effort: 'minimal' },
-            },
-          ],
-        },
-        latestIssueDeadline: (await d1Now()) + 60_000,
-      });
-      if (issued.kind !== 'issued') throw new Error('grant unavailable');
-      const before = (await upstreamState()).requests.length;
-      const pending = request(issued.token, { model: routeId, messages: [] });
-      await waitFor(async () => (await upstreamState()).requests.length === before + 2);
-      await runtime.INFERENCE.revoke({ jobId: 'runtime-revoke-settlement' });
-      await release();
-      const response = await pending;
-      expect(response.status).toBe(200);
-      await expect(response.text()).rejects.toThrow();
-      const state = await runtime.RELAY_DB.prepare(
-        'SELECT COUNT(*) AS count FROM route_effort_state WHERE route_id = ?',
-      )
-        .bind(routeId)
-        .first<{ readonly count: number }>();
-      expect(state?.count).toBe(0);
-    } finally {
       await runtime.RELAY_DB.prepare('DELETE FROM route_effort_state WHERE route_id = ?')
         .bind(routeId)
         .run();
@@ -1629,7 +1239,7 @@ describe('Inference Worker public streaming', () => {
     const token = await issue('runtime-disconnect', ['deepseek-review']);
     const aborter = new AbortController();
     const response = await runtime.INFERENCE.fetch(
-      new Request('https://inference.internal/v1/chat/completions', {
+      new Request(`https://inference.internal${chatPath('deepseek-review')}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}` },
         body: JSON.stringify({ model: 'deepseek-review', messages: [] }),
@@ -1775,7 +1385,7 @@ describe('Inference Worker public streaming', () => {
       },
     });
     const pending = runtime.INFERENCE.fetch(
-      new Request('https://inference.internal/v1/chat/completions', {
+      new Request(`https://inference.internal${chatPath('deepseek-review')}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body,
@@ -1978,7 +1588,7 @@ it('serves a claimed model through application control, managed inference, and d
   const { token } = (await issued.json()) as { token: string };
   const inference = () =>
     runtime.INFERENCE.fetch(
-      new Request('https://inference.example/v1/chat/completions', {
+      new Request(`https://inference.example/v1/routes/${routes[0]}/chat/completions`, {
         method: 'POST',
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
         body: JSON.stringify({ model: routes[0], messages: [{ role: 'user', content: 'test' }] }),

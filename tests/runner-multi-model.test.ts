@@ -471,12 +471,16 @@ describe('Runner multi-model review', () => {
           {
             routeId: 'review-provider/gpt-6-luna',
             profile: 'chat',
+            upstreamModel: 'luna-native',
+            effort: { name: 'high', controls: { reasoning_effort: 'high' } },
             limit: { context: 1_000_000, output: 384_000 },
             metadata: { name: 'Luna Go' },
           },
           {
             routeId: 'openai-platform/gpt-6-luna',
             profile: 'responses',
+            upstreamModel: 'gpt-sol-native',
+            effort: { name: 'high', controls: { reasoning: { effort: 'high' } } },
             limit: { context: 1_050_000, output: 128_000 },
             metadata: { name: 'Luna OpenAI' },
           },
@@ -495,8 +499,13 @@ describe('Runner multi-model review', () => {
       settings: { baseURL: 'https://inference.example/v1' },
       models: {
         'gpt-6-luna': {
-          modelID: 'review-provider/gpt-6-luna',
+          modelID: 'luna-native',
           name: 'Luna Go',
+          settings: {
+            baseURL: 'https://inference.example/v1/routes/review-provider/gpt-6-luna',
+            apiKey: '{env:OPENCODE_API_KEY}',
+          },
+          body: { store: false, reasoning_effort: 'high' },
           limit: { context: 1_000_000, output: 384_000 },
         },
       },
@@ -506,13 +515,14 @@ describe('Runner multi-model review', () => {
       settings: { baseURL: 'https://inference.example/v1' },
       models: {
         'gpt-6-luna': {
-          modelID: 'openai-platform/gpt-6-luna',
+          modelID: 'gpt-sol-native',
           name: 'Luna OpenAI',
           package: '@opencode/ai/providers/openai',
           settings: {
-            baseURL: 'https://inference.example/v1',
+            baseURL: 'https://inference.example/v1/routes/openai-platform/gpt-6-luna',
             apiKey: '{env:OPENCODE_API_KEY}',
           },
+          body: { store: false, reasoning: { effort: 'high' } },
           limit: { context: 1_050_000, output: 128_000 },
         },
       },
@@ -522,7 +532,13 @@ describe('Runner multi-model review', () => {
   it('registers generic extra stage agents with read-only reviewer permissions', () => {
     const baseOptions = {
       serviceBaseUrl: 'https://inference.example/v1',
-      descriptors: [{ routeId: 'deepseek-v4.1-flash', profile: 'chat' as const }],
+      descriptors: [
+        {
+          routeId: 'deepseek-v4.1-flash',
+          profile: 'chat' as const,
+          upstreamModel: 'deepseek-native',
+        },
+      ],
       shellPermissionRules: [],
       reviewerTask: 'review task',
     };
@@ -593,7 +609,13 @@ describe('Runner multi-model review', () => {
     ];
     const options = {
       serviceBaseUrl: 'https://inference.example/v1',
-      descriptors: [{ routeId: 'deepseek-v4.1-flash', profile: 'chat' as const }],
+      descriptors: [
+        {
+          routeId: 'deepseek-v4.1-flash',
+          profile: 'chat' as const,
+          upstreamModel: 'deepseek-native',
+        },
+      ],
       shellPermissionRules: [],
       reviewerTask: 'review task',
       extraAgents,
@@ -684,8 +706,8 @@ describe('Runner multi-model review', () => {
     const result = await runScenario({
       selection: selectionWithCollision,
       descriptors: [
-        { routeId: bare, profile: 'chat' },
-        { routeId: qualified, profile: 'chat' },
+        { routeId: bare, profile: 'chat', upstreamModel: bare },
+        { routeId: qualified, profile: 'chat', upstreamModel: qualified },
       ],
       children,
       rootExport: JSON.stringify(qualifiedRoot),
@@ -722,7 +744,11 @@ describe('Runner multi-model review', () => {
       multiReviewConfig({
         selection: { reviewers: routes, synthesis: routes[2]! },
         serviceBaseUrl: 'https://inference.example/v1',
-        descriptors: routes.map((routeId) => ({ routeId, profile: 'chat' as const })),
+        descriptors: routes.map((routeId) => ({
+          routeId,
+          profile: 'chat' as const,
+          upstreamModel: routeId,
+        })),
         shellPermissionRules: [],
         reviewerTask: 'review task',
       }),
@@ -798,7 +824,11 @@ describe('Runner multi-model review', () => {
       if (message.model !== undefined) message.model = { providerID: 'provider', id: 'normal' };
     const result = await runScenario({
       selection: selectionWithProto,
-      descriptors: routes.map((routeId) => ({ routeId, profile: 'chat' as const })),
+      descriptors: routes.map((routeId) => ({
+        routeId,
+        profile: 'chat' as const,
+        upstreamModel: routeId,
+      })),
       children,
       rootExport: JSON.stringify(protoRoot),
       exports: {
@@ -835,6 +865,7 @@ describe('Runner multi-model review', () => {
     const descriptors = routes.map((routeId, index) => ({
       routeId,
       profile: 'chat' as const,
+      upstreamModel: routeId,
       metadata: {
         name: `Review model ${index} ${'n'.repeat(180)}`.slice(0, 200),
         family: 'review-family',
@@ -924,8 +955,18 @@ describe('Runner multi-model review', () => {
     const result = await runScenario({
       selection: qualifiedSelection,
       descriptors: [
-        { routeId: 'review-provider/gpt-6-luna', profile: 'chat' },
-        { routeId: 'openai-platform/gpt-6-luna', profile: 'responses' },
+        {
+          routeId: 'review-provider/gpt-6-luna',
+          profile: 'chat',
+          upstreamModel: 'luna-native',
+          effort: { name: 'high', controls: { reasoning_effort: 'high' } },
+        },
+        {
+          routeId: 'openai-platform/gpt-6-luna',
+          profile: 'responses',
+          upstreamModel: 'gpt-sol-native',
+          effort: { name: 'high', controls: { reasoning: { effort: 'high' } } },
+        },
       ],
       children,
       rootExport: JSON.stringify(qualifiedRoot),
@@ -936,6 +977,23 @@ describe('Runner multi-model review', () => {
       },
     });
     expect(result.terminal).toMatchObject({ status: 'succeeded' });
+    const config = JSON.parse(result.configContent!);
+    expect(config.agents['reviewer-0'].model).toBe('review-provider/gpt-6-luna');
+    expect(config.agents['reviewer-1'].model).toBe('openai-platform/gpt-6-luna');
+    expect(config.providers['review-provider'].models['gpt-6-luna']).toMatchObject({
+      modelID: 'luna-native',
+      settings: {
+        baseURL: 'https://inference.example/v1/routes/review-provider/gpt-6-luna',
+      },
+      body: { store: false, reasoning_effort: 'high' },
+    });
+    expect(config.providers['openai-platform'].models['gpt-6-luna']).toMatchObject({
+      modelID: 'gpt-sol-native',
+      settings: {
+        baseURL: 'https://inference.example/v1/routes/openai-platform/gpt-6-luna',
+      },
+      body: { store: false, reasoning: { effort: 'high' } },
+    });
     expect(
       (result.multiReviewDocument as { reviewers: Array<{ route: string }> }).reviewers.map(
         (reviewer) => reviewer.route,
@@ -949,9 +1007,10 @@ describe('Runner multi-model review', () => {
         {
           routeId: 'step-5-preview',
           profile: 'responses',
+          upstreamModel: 'step-native',
           limit: { context: 120000, output: 15000 },
         },
-        { routeId: 'deepseek-v4.1-flash', profile: 'chat' },
+        { routeId: 'deepseek-v4.1-flash', profile: 'chat', upstreamModel: 'deepseek-native' },
       ],
     });
     expect(result.terminal.status).toBe('succeeded');
@@ -972,6 +1031,7 @@ describe('Runner multi-model review', () => {
         {
           routeId: 'step-5-preview',
           profile: 'responses',
+          upstreamModel: 'step-native',
           limit: { context: 120000, output: 15000 },
           metadata: {
             name: 'Step 5 Preview',
@@ -986,7 +1046,12 @@ describe('Runner multi-model review', () => {
             cost: { input: 1.25, output: 10, cache: { read: 0.25 } },
           },
         },
-        { routeId: 'deepseek-v4.1-flash', profile: 'chat', metadata: { name: 'DeepSeek' } },
+        {
+          routeId: 'deepseek-v4.1-flash',
+          profile: 'chat',
+          upstreamModel: 'deepseek-native',
+          metadata: { name: 'DeepSeek' },
+        },
       ],
     });
     expect(result.terminal.status).toBe('succeeded');
@@ -995,10 +1060,12 @@ describe('Runner multi-model review', () => {
     expect(provider.settings.baseURL).toBe('https://inference.example/v1');
     expect(provider.models['step-5-preview']).toMatchObject({
       package: '@opencode/ai/providers/openai',
+      modelID: 'step-native',
       settings: {
-        baseURL: 'https://inference.example/v1',
+        baseURL: 'https://inference.example/v1/routes/step-5-preview',
         apiKey: '{env:OPENCODE_API_KEY}',
       },
+      body: { store: false },
       name: 'Step 5 Preview',
       family: 'step',
       releaseDate: '2026-10-01',
@@ -1011,13 +1078,12 @@ describe('Runner multi-model review', () => {
       },
       cost: { input: 1.25, output: 10, cache: { read: 0.25 } },
     });
-    expect(provider.models['step-5-preview'].modelID).toBeUndefined();
     expect(provider.models['deepseek-v4.1-flash']).toMatchObject({ name: 'DeepSeek' });
   });
 
   const validGrantDescriptors = [
-    { routeId: 'deepseek-v4.1-flash', profile: 'chat' },
-    { routeId: 'step-5-preview', profile: 'responses' },
+    { routeId: 'deepseek-v4.1-flash', profile: 'chat', upstreamModel: 'deepseek-native' },
+    { routeId: 'step-5-preview', profile: 'responses', upstreamModel: 'step-native' },
   ];
 
   // Reuse the multi-model public scenario: every issuance failure must revoke
@@ -1026,7 +1092,13 @@ describe('Runner multi-model review', () => {
     [
       'missing descriptor',
       {
-        descriptors: [{ routeId: 'missing-route-body-canary', profile: 'responses' }],
+        descriptors: [
+          {
+            routeId: 'missing-route-body-canary',
+            profile: 'responses',
+            upstreamModel: 'missing-native',
+          },
+        ],
         token: 'grant-token-canary',
       },
       'invalid-response',
@@ -1036,8 +1108,12 @@ describe('Runner multi-model review', () => {
       'duplicate descriptor',
       {
         descriptors: [
-          { routeId: 'deepseek-v4.1-flash', profile: 'chat' },
-          { routeId: 'duplicate-route-body-canary', profile: 'responses' },
+          { routeId: 'deepseek-v4.1-flash', profile: 'chat', upstreamModel: 'deepseek-native' },
+          {
+            routeId: 'duplicate-route-body-canary',
+            profile: 'responses',
+            upstreamModel: 'duplicate-native',
+          },
         ],
         token: 'grant-token-canary',
       },
@@ -1048,8 +1124,8 @@ describe('Runner multi-model review', () => {
       'unexpected descriptor',
       {
         descriptors: [
-          { routeId: 'other-route-body-canary', profile: 'chat' },
-          { routeId: 'step-5-preview', profile: 'responses' },
+          { routeId: 'other-route-body-canary', profile: 'chat', upstreamModel: 'other-native' },
+          { routeId: 'step-5-preview', profile: 'responses', upstreamModel: 'step-native' },
         ],
         token: 'grant-token-canary',
       },
@@ -1060,8 +1136,12 @@ describe('Runner multi-model review', () => {
       'unknown adapter descriptor',
       {
         descriptors: [
-          { routeId: 'deepseek-v4.1-flash', profile: 'chat' },
-          { routeId: 'schema-route-body-canary', profile: 'custom-script' },
+          { routeId: 'deepseek-v4.1-flash', profile: 'chat', upstreamModel: 'deepseek-native' },
+          {
+            routeId: 'schema-route-body-canary',
+            profile: 'custom-script',
+            upstreamModel: 'schema-native',
+          },
         ],
         token: 'grant-token-canary',
       },

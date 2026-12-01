@@ -21,7 +21,7 @@ ignored; no issuer generation is required.
 
 Use the HTTPS callback origin and its Runner bearer for grant control. The inference hostname must be a separate HTTPS FQDN on port 443 with base path `/v1`. The Sandbox receives a job-scoped credential through the runtime’s secret injection mechanism. Supplier credentials and the Gateway Run token stay in Cloudflare.
 
-The Runner calls `/runner-llm/issue-v2` with the run ID, job ID, attempt and routes. It returns only the grant token, expiry and one client descriptor per frozen route: `{ routeId, profile, limit?, metadata? }` where `profile` is `chat` or `responses`. `metadata` carries only the OpenCode-supported model description, such as name, family, release date, capabilities and cost. The descriptor omits the upstream model, provider slug, credential alias and URL. This is the sole grant path; `/runner-llm/issue` is removed. Grants expire after four review budgets (currently six hours); Sandbox resource lifetime stays pinned separately at two hours. The Runner revokes by job ID on completion or cancellation with a bounded retry. An unconfirmed revocation fails only that review and never blocks later admissions; the fixed expiry bounds a lost response or crash. See [maintenance drain](operations.md#drain-before-maintenance).
+The Runner calls `/runner-llm/issue-v2` with the run ID, job ID, attempt and routes. It returns only the grant token, expiry and one client descriptor per frozen route: `{ routeId, upstreamModel, profile, effort?, limit?, metadata? }` where `profile` is `chat` or `responses`. `metadata` carries only the OpenCode-supported model description, such as name, family, release date, capabilities and cost. The relay keeps the Gateway provider slug, credential alias and destination URL private. This is the sole grant path; `/runner-llm/issue` is removed. Grants expire after four review budgets (currently six hours); Sandbox resource lifetime stays pinned separately at two hours. The Runner revokes by job ID on completion or cancellation with a bounded retry. An unconfirmed revocation fails only that review and never blocks later admissions; the fixed expiry bounds a lost response or crash. See [maintenance drain](operations.md#drain-before-maintenance).
 
 ### Change a review model without restarting
 
@@ -60,7 +60,7 @@ when reconciliation succeeds. CLI exit or client disconnection alone never prove
 that a server-managed session has stopped; the exported terminal state is required.
 Grant revocation and confirmed Sandbox destruction still run before final success.
 
-### Reasoning effort injection and route fallback
+### Reasoning effort configuration and forwarding
 
 Chat and Responses routes may declare a narrow, protocol-validated effort menu
 in the relay catalog. Controls mirror the upstream wire shape and must match the
@@ -126,70 +126,56 @@ Chat accepts `reasoning_effort` (`minimal`, `low`, `medium`, `high`, `max`) or
 values (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). That enum
 describes wire-valid values, not a claim that every model supports every value;
 the selectable menu remains the operator-declared per-route subset. Exactly one
-protocol-native control is allowed per effort. The browser submits route IDs and effort names
-only. Core resolves the trusted controls and freezes
+protocol-native control is allowed per effort. The browser submits route IDs and
+effort names only. Core resolves the trusted controls and freezes
 `{routeId, generation, name, controls}` at admission. The grant sends that frozen
 list to the relay. The relay validates snapshot controls against the granted
 route's protocol only, never against the mutable current menu, so a later
 settings edit does not invalidate an admitted job.
 
-For a Chat request with an explicit effort, the relay removes every competing
-top-level Chat thinking control (including client `reasoning_effort`) and adds
-only the frozen controls. For a Responses request with an explicit effort, the
-relay overwrites only `reasoning.effort` and keeps the caller's other
-`reasoning` options, such as `summary`. With no selected effort, client controls
-pass through unchanged for both protocols.
+The v2 grant descriptor carries `upstreamModel` and the frozen `effort`
+controls. Runner points each model's `settings.baseURL` at
+`${serviceBaseUrl}/routes/${routeId}`, sets `modelID` to `upstreamModel`, and
+projects `store: false` plus the frozen controls into the model's sibling
+`body`. Chat controls become top-level `reasoning_effort` or `thinking`.
+Responses controls keep the full `reasoning` object, so fields other than
+`effort` survive. OpenCode 2.4.1 applies `model.body` verbatim, including to
+auxiliary title requests.
 
-Automatic fallback remains limited to the verified DeepSeek Chat case below.
-A Responses effort rejection is an ordinary upstream failure; it is not retried
-and does not write shared fallback state.
+The relay no longer parses or rewrites request JSON. With no selected effort,
+client controls pass through unchanged for both protocols; with a selected
+effort, Runner supplies the frozen controls before OpenCode sends the request.
+The relay still records an effort control reported by the upstream SSE, but an
+attempt's `sent` field is unobserved (`null`) for new requests; historical rows
+are not rewritten.
 
-A fallback is enabled only for the verified DeepSeek Chat deserializer rejection
-([OpenCode Go field report](https://github.com/anomalyco/models.dev/issues/3962),
-[sanitized 400 envelope](https://github.com/bytedance/deer-flow/issues/4514)).
-It requires status 400, a DeepSeek Chat route, `error.type` and `error.code` both
-`invalid_request_error`, `error.param: null`, and a message whose
-`reasoning_effort: unknown variant \`<value>\``names exactly the value injected
-for this request. The relay makes one second attempt with all supported Chat
-thinking switches, efforts, budgets and aliases removed, after rechecking the
-same pending request, grant revocation/expiry and cancellation. Generic 400s,
-other fields, rate limits, auth errors, transport errors, timeouts and started
-streams never retry. MiMo`thinking` injection is supported, but it has no
-automatic recovery until a verified rejection sample exists.
+There is no automatic effort fallback. A DeepSeek Chat or Responses rejection is
+an ordinary upstream failure: the relay does not retry, does not rewrite the
+body and does not write shared fallback state. Legacy `route_effort_state` rows
+remain readable for historical settings until the follow-up cleanup; new
+requests never copy that state into their ledger row.
 
-Fallback state is one row per route in relay D1. A grant generation at or below
-the tripped generation uses the upstream default; a newer generation (an explicit
-Core reset) tries the configured effort again. The switch is committed atomically
-with that request's completion, only when completion still owns the pending row
-and the grant is valid. The relay logs one structured event only when the
-watermark actually advances. It does not write state per frame or per normal
-request, and admission reads the state in the same statement that records the
-request.
-
-`effortStates()` returns the current route markers for settings.
+`effortStates()` still returns any historical route markers for settings.
 `effortDetails({jobId, cursor, route?})` returns at most 20 authorized
 per-request attempt observations with keyset pagination; `route` narrows the
 page to one reviewer route. It also projects the grant's frozen route IDs, so
 the operator route selector does not depend on usage publication, effort
 selection or the first page's contents. Each request carries its ledger
-`status`, and each
-attempt carries the allowlisted control sent on the wire plus the control the
-upstream reported when it supplied a recognised one; an unrecognised report is
-not retained. Responses records one attempt with the
-same single finalization write that stores its usage; the relay does not add a
-D1 round trip or retain the raw response. Attempt controls decode both Chat and
-Responses shapes, while historical rows without attempt detail remain readable
-and are never backfilled. The terminal `ModelUsageSummary` carries a small
-per-route outcome summary aggregated across the whole job; it never embeds
-per-request attempts.
+`status`, and each attempt carries the upstream-reported control when it
+supplied a recognised one; an unrecognised report is not retained. Responses
+records one attempt with the same single finalization write that stores its
+usage; the relay does not add a D1 round trip or retain the raw response.
+Attempt controls decode both Chat and Responses shapes, while historical rows
+without attempt detail remain readable and are never backfilled. The terminal
+`ModelUsageSummary` carries a small per-route outcome summary aggregated across
+the whole job; it never embeds per-request attempts.
 
 For performance acceptance, compare the same streaming upstream, route count and
-concurrency across three groups: no selected effort, explicit effort, and shared
-fallback. Measure D1 round trips, rows read and rows written per request, first
-byte p50/p95, upstream-terminator-to-client-terminator p95, and the extra upstream
-round trip plus D1 cost of the first fallback. Normal admission and completion
-must not add D1 round trips; fallback state is read by the same admission
-statement and written only by an actual switch.
+concurrency with and without a selected effort. Measure D1 round trips, rows
+read and rows written per request, first byte p50/p95 and
+upstream-terminator-to-client-terminator p95. Normal admission and completion
+must not add D1 round trips; the client request body is streamed through, so
+first-byte latency must not wait for the request tail.
 
 ### Reading AI Gateway analytics
 
@@ -211,47 +197,44 @@ allowance consumption. Consult the provider’s billing data for that amount.
 `/runner-llm/issue-v2` and configures each selected model from the returned
 route descriptor. An explicit value of `1` or anything other than `2` fails
 startup so a half-upgraded unit cannot issue legacy grants. The descriptor
-selects a bundled adapter and can specify context and output limits plus the
-OpenCode-supported model description. All models use the existing sandbox
-inference hostname and job credential. Issuance is attempted once. An unavailable v2
-endpoint or a descriptor set that differs from the frozen selection fails the
-job and triggers grant cleanup. A failed issuance records a fixed `grant`
-Runner diagnostic. An invalid body on a successful response, including a
-descriptor-set mismatch, is `invalid-response`; HTTP, timeout and transport
-failures keep their own reasons. The diagnostic never includes the response
-body, descriptors or grant token.
+selects a bundled adapter, carries the frozen `upstreamModel` and effort
+controls, and can specify context and output limits plus the OpenCode-supported
+model description. All models use the existing sandbox inference hostname and job
+credential. Issuance is attempted once. An unavailable v2 endpoint or a
+descriptor set that differs from the frozen selection fails the job and triggers
+grant cleanup. A failed issuance records a fixed `grant` Runner diagnostic. An
+invalid body on a successful response, including a descriptor-set mismatch, is
+`invalid-response`; HTTP, timeout and transport failures keep their own reasons.
+The diagnostic never includes the response body, descriptors or grant token.
 
 ### Inference protocols
 
-Chat routes use `POST /v1/chat/completions`. A single raw SSE frame, including
-its event/data lines and separators, is limited to 4 MiB before parsing; a
-larger frame fails the turn. After the finish marker, at most 32 frames and
-64 KiB of terminal tail are held until `[DONE]`; either excess fails the turn.
-The complete stream has no cumulative byte cap.
+Chat routes use `POST /v1/routes/<routeId>/chat/completions`. Responses routes
+use `POST /v1/routes/<routeId>/responses`. The route ID is the exact granted
+route (it may contain `/`), and its frozen profile must match the endpoint. The
+old protocol-only paths return 404. A route ID with a standalone `.` or `..`
+path segment is rejected when the grant is created, before URL normalisation can
+rewrite it; ordinary IDs are otherwise unchanged.
 
-Responses routes use
-`POST /v1/responses` with foreground streaming, local function tools and
-`store: false`. The relay accepts inline tool results, including inline images,
-and encrypted reasoning replay. It rejects hosted tools, remote references and
-cross-protocol calls. Only `response.completed` with a completed response and a
-durable usage update ends the stream successfully. Incomplete or failed turns
-keep partial usage. Responses terminal events are capped at 4 MiB; larger
-events fail the turn.
+After authentication, route selection and admission, the relay streams
+`request.body` to the upstream without reading, parsing, validating or
+rewriting it. Runner and OpenCode own the request shape; the upstream provider
+owns body capability validation. The relay keeps its trusted Gateway and
+session headers. This removes the former whole-body buffer, request-size and
+content-shape checks. A client can therefore stream the request prefix while
+the tail is still uploading.
 
-Both protocols validate only the security boundary: the grant-bound model and
-route, local function tools and tool selection, and accepted content shapes. The
-relay does not impose its own request-size cap; platform and provider limits
-still apply. Message content accepts local text and refusal parts plus inline
-images in the protocol's native shape. Chat images use
-`image_url: { url: "data:image/..." }`; Responses images use an `input_image`
-part with a `data:image/...` `image_url` string, including inside a local tool
-output. Responses input items are otherwise limited to local message
-text/refusal, function calls, function results and encrypted reasoning. Remote
-image URLs, hosted tools, remote media or file references, prior provider-stored
-audio references and server-side state are rejected. Other optional provider
-fields, including output settings such as Chat `modalities` and `audio`, are
-forwarded unchanged; this forwarding does not narrow output configuration. The
-relay still forces the frozen model, `store: false` and `stream: true`.
+Chat keeps its existing raw SSE frame bound: a single frame, including its
+event/data lines and separators, is limited to 4 MiB before parsing; a larger
+frame fails the turn. After the finish marker, at most 32 frames and 64 KiB of
+terminal tail are held until `[DONE]`; either excess fails the turn. The complete
+stream has no cumulative byte cap.
+
+Responses keeps foreground streaming and records usage only from a durable
+`response.completed` with a completed response. Incomplete or failed turns keep
+partial usage. Responses terminal events are capped at 4 MiB; larger events fail
+the turn. Both protocols keep their existing terminal observation and D1 token
+accounting.
 
 The former Messages (`POST /v1/messages`) and Gemini
 (`POST /v1beta/models/<handle>:streamGenerateContent`) wire protocols are
@@ -344,12 +327,13 @@ grant keeps its frozen route mapping. Changing only a limit needs no new route
 ID or manual override.
 
 Runner treats a route ID in `provider/model` form as the OpenCode logical model
-identity: the first path segment is the provider ID, the remainder is the short
-model ID, and the full authorized route ID is still sent as the wire `modelID`.
-This keeps same-named models from different prefixes separately selectable while
-their requests continue through the job relay. Provider configuration uses that
-same first segment as `canonical`; it does not inherit a native provider endpoint
-or credential. Unqualified route IDs keep the historical `compte-rendu/<route>`
+identity: the first path segment is the provider ID and the remainder is the
+short model ID. That local identity keeps same-named models from different
+prefixes separately selectable. Each model's `modelID` is the frozen
+`upstreamModel`, its `settings.baseURL` is the per-route relay path, and requests
+continue through the job relay. Provider configuration uses that same first
+segment as `canonical`; it does not inherit a native provider endpoint or
+credential. Unqualified route IDs keep the historical `compte-rendu/<route>`
 identity.
 
 Discovery retains each provider's complete model entry. The v2 grant maps only

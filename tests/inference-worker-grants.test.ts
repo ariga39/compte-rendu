@@ -207,7 +207,9 @@ describe('Inference Worker grant issue', () => {
       });
       if (issued.kind !== 'issued') throw new Error('expected an issued grant');
       expect(issued.descriptors).toHaveLength(1);
-      expect(issued.descriptors[0]).not.toHaveProperty('upstreamModel');
+      expect(issued.descriptors[0]).toMatchObject({
+        upstreamModel: 'deepseek-review-native',
+      });
       expect(issued.descriptors[0]).not.toHaveProperty('credentialAlias');
 
       const grant = database.database

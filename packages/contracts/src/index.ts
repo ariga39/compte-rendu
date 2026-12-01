@@ -6,7 +6,8 @@ export {
 } from './read-request-body.ts';
 import { Schema } from 'effect';
 import { ModelUsageSummary } from './model-usage.ts';
-import { EffortName, FrozenRouteEffort, ModelRouteId } from './effort.ts';
+import { EffortName, FrozenRouteEffort, ModelRouteId, AppliedRouteEffort } from './effort.ts';
+import { SafeModel } from './stream.ts';
 export { MODEL_USAGE_ROW_LIMIT, ModelUsageSummary } from './model-usage.ts';
 export * from './effort.ts';
 export * from './stream.ts';
@@ -95,6 +96,8 @@ export type ModelRouteMetadata = typeof ModelRouteMetadata.Type;
 export const ModelRouteDescriptor = Schema.Struct({
   routeId: ModelRouteId,
   profile: ModelProfile,
+  upstreamModel: SafeModel,
+  effort: Schema.optionalKey(AppliedRouteEffort),
   limit: Schema.optionalKey(ModelRouteLimit),
   metadata: Schema.optionalKey(ModelRouteMetadata),
 });
