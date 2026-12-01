@@ -21,6 +21,8 @@ export type JobExecutionInput = {
   claimDeadlineAt?: number;
   repositoryReadTokenExpiresAt?: number;
   reviewConfiguration?: RunnerJobInput['reviewConfiguration'];
+  /** Published non-approve rounds this pull request already has, from Core. */
+  priorNonApproveRounds?: number;
   id: string;
   runId: string;
   attempt: number;
@@ -62,6 +64,8 @@ export type StageRunRecord = {
   readonly stderrFile: string;
   readonly result?: string;
   readonly status: StageRunStatus;
+  /** Why a stage was skipped or failed, when that is known. */
+  readonly reason?: string;
   readonly credentialObserved: boolean;
   readonly stdout: string;
   readonly stderr: string;
@@ -92,6 +96,12 @@ export interface ExecutionJob {
   childSessionIds: string[];
   /** Per-stage execution observations, including the primary review stage. */
   stageRuns: StageRunRecord[];
+  /**
+   * Validated primary submission already read by the correction precheck. It is
+   * kept only on rounds where the architect can be eligible, so a normal job
+   * never retains the session export.
+   */
+  primaryReview?: ReviewSubmission;
   multiReview?: RunnerMultiReviewEvidence;
   sandbox?: JobSandbox;
   checkoutRoot?: string;

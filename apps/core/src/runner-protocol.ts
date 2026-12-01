@@ -780,10 +780,18 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           preparationFailure = { phase: 'scheduling', reason: 'configuration' };
           return yield* Effect.fail(new Error('Claim or GitHub read token timestamp is invalid'));
         }
+        // Architect advice is a best-effort supplement to the primary review: a
+        // failed history read must not turn an otherwise valid claim into a
+        // failed run, so it degrades to "no prior rounds".
+        const priorNonApproveRounds = yield* bestEffort(
+          () => stateStore.countPriorNonApproveRounds(claim.runId),
+          0,
+        );
         const input = {
           ...(claim.job.reviewConfiguration === undefined
             ? {}
             : { reviewConfiguration: claim.job.reviewConfiguration }),
+          priorNonApproveRounds,
           claimDeadlineAt: claimedAtMillis + REVIEW_ATTEMPT_BUDGET_MS,
           repositoryReadTokenExpiresAt: readTokenExpiresAt,
           id: claim.jobId,

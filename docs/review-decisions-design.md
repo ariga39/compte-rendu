@@ -35,8 +35,8 @@ new reviews; the former JSON object containing `decision` and `markdown` is not 
 current wire format. Runner validates the shared structural contract: exactly
 one known decision on the header line, non-empty Markdown after the separator and
 the size bound. It also verifies the exact session and authoritative normal
-completion. The validated Markdown is preserved unchanged in the stored terminal
-result, and historical stored terminal results remain readable. For every
+completion. The stored terminal result preserves the primary Markdown and any
+appended Architect disposition. Historical results remain readable. For every
 successful GitHub publication, Core keeps the run marker as the first line and
 the decision event intact and appends one fixed English advisory footer after
 the review Markdown stating that the AI review may be wrong and is reference
@@ -48,6 +48,21 @@ premises and consequences, and consider smaller, lighter implementations. The
 first Markdown line should be `TLDR:` followed by the conclusion. These are
 prompt instructions only; style or heading differences do not fail a review.
 
+### Architect disposition after three non-approvals
+
+Core counts previously published `comment` and `request_changes` rounds on the
+same PR since its last approval. When two or more precede another non-approval,
+Runner asks a fresh read-only Architect session in the same Sandbox to assess
+whether continuing the work is worthwhile. It uses the synthesis model for a
+multi-reviewer roster and the reviewer model for a single-reviewer roster.
+
+The Architect recommends continuing iteration, merging with follow-ups,
+splitting the PR, or changing approach, with a reason and the smallest next
+step. Its advice appears after the primary review. The primary decision still
+determines the GitHub event. If the optional stage fails or exhausts its budget,
+the validated primary review can still be published. Credential disclosure in
+any stage follows the existing failure path.
+
 ### Correction belongs to the live Sandbox phase
 
 A normally completed session with a missing or malformed final submission can receive
@@ -55,9 +70,9 @@ one correction using its existing analysis and the same session, model, agent
 and execution deadline. This applies to both one-model and multi-model jobs.
 Core and the callback never resume an agent. The lifecycle is: execute review →
 validate final output/completion → optionally correct in the same live Sandbox
-and session → revoke the model grant → export and redact evidence → validate the
-archived final result → destroy Sandbox and scoped
-resources → finalize manifest/callback → Core publication.
+and session → optional Architect disposition → revoke the model grant → export
+and redact evidence → validate the archived final result → destroy Sandbox and
+scoped resources → finalize manifest/callback → Core publication.
 
 No detached correction, new Sandbox, second review, or post-cleanup retry is
 allowed. Abort, exhausted budget, truncation or ambiguous session identity skip

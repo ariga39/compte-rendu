@@ -168,6 +168,10 @@ export const RunnerJobInput = Schema.Struct({
   claimDeadlineAt: Schema.optionalKey(Schema.Natural),
   repositoryReadTokenExpiresAt: Schema.optionalKey(Schema.Natural),
   reviewConfiguration: Schema.optional(ReviewConfiguration),
+  // Published, non-approve rounds of this pull request since its last
+  // `approve`, observed before this attempt. Core owns the count; Runner refuses
+  // to infer it from local history.
+  priorNonApproveRounds: Schema.optionalKey(Schema.Natural),
   id: Schema.NonEmptyString,
   runId: Schema.NonEmptyString,
   attempt: Schema.Int,
