@@ -217,6 +217,10 @@ job is not proof of destruction: only Runner can confirm destruction for a job i
 still tracks, or from a backend's exact absence proof. Core never releases a
 known failed cleanup from elapsed time or a stop response alone. Capacity and
 maintenance controls affect new claims only and never revoke admitted ownership.
+Each admitted job runs in its own host process. A compatible release replaces
+the Runner listener after claim handoffs settle. The replacement discovers live
+workers over instance-private Unix sockets and forwards cancellation. The same
+worker keeps the Sandbox call and completes cleanup and callback delivery.
 Core D1 owns the deployment's desired Runner concurrency, editable in Dashboard
 Settings; `RUNNER_CONCURRENCY` is the startup fallback. Runner reads the target
 through an authenticated `HEAD /runner-claim` probe that allocates no work.

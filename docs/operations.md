@@ -164,8 +164,8 @@ restart cannot recreate error output that was never kept.
 
 ## Update and rollback
 
-A compatible update, including documentation-only changes, may deploy without a
-drain. A compatible change that touches one service does not require the full
+Compatible Worker updates may deploy independently. A compatible Runner
+replacement briefly pauses claims as described under [maintenance](#drain-before-maintenance). A compatible change that touches one service does not require the full
 sequence below. A breaking release uses the matching release sequence in a brief
 maintenance window; mixed-version operation is not a default requirement.
 
@@ -248,8 +248,7 @@ the public dashboard Worker.
 | `POST /maintenance/resume`          | Reopen admission and wake the claim loop.               |
 | `POST /maintenance/recover-cleanup` | Confirm cleanup after exact Sandbox removal; see below. |
 
-The drain, status and resume responses contain `draining`, `drained`, `activeJobs`, `claimInFlight`,
-`claimPollingHalted` and `cleanupBlockedJobs`. A claim already sent when drain
+The maintenance response reports `upgradeable` and `drained` separately, together with activity, claim, handoff, discovery and cleanup status. A claim already sent when drain
 begins keeps its reservation and can still start its job. Existing jobs finish
 normally, including evidence archival, cleanup and bounded callback delivery.
 Duplicate requests for an active job retain existing idempotency behavior; new jobs receive
@@ -269,16 +268,30 @@ curl --fail --silent --show-error --config "$RUNNER_CURL_CONFIG" \
   "$RUNNER_ORIGIN/maintenance"
 ```
 
-Wait for `drained: true` before restarting. It requires maintenance mode, a
-successful Sandbox age sweep, no active jobs or in-flight claim, no halted
-claim loop and no terminal job with unconfirmed cleanup. Inspect a sweep
-failure rather than forcing a restart to clear it. Resume only clears the
-maintenance pause and may retry the Sandbox age sweep; it never clears a failed
-cleanup or an ambiguous claim halt. If maintenance is cancelled,
-send `POST /maintenance/resume` with the same curl configuration. Drain is
-in-memory: a restarted Runner begins normal claiming automatically after its
-startup age sweep. Starting a replacement is therefore a resume; start it only
-when the Worker is ready.
+**Compatible Runner replacement.** Install the complete new build in its own
+release directory. With claims paused, wait for `upgradeable: true`. This can
+happen while `activeJobs` is positive once outstanding claims have settled and
+workers can answer status and cancel requests. Point the unit at the new release
+and restart the listener with `KillMode=process`. Keep the backend, private
+control directory and evidence root available. The replacement discovers old
+workers before starting its sweep and claiming against remaining capacity. An
+unresponsive live worker still occupies its slot. Verify maintenance status and
+old job progress after restart. Keep each old release until its last worker exits.
+
+**First migration, incompatible upgrade, or host maintenance.** Wait for
+`drained: true`, including on every Runner sharing a backend that will be
+stopped. The old in-process Runner requires this gate once. Full drain requires
+a successful Sandbox sweep, settled claims, completed jobs, and confirmed cleanup.
+After drain, stop the listener and any dedicated backend being maintained.
+Emergency termination of all processes in the unit uses systemd's explicit
+`kill --kill-whom=all`; account for the unit's restart policy and verify its
+cgroup and Sandbox inventory afterward. A forced termination can interrupt
+cleanup and callback delivery.
+
+If maintenance is cancelled, send `POST /maintenance/resume` with the same curl
+configuration. Restarting the listener also clears its in-memory pause.
+A hard crash between Core assigning a claim and worker startup leaves the
+attempt subject to Core's existing deadline. A replacement does not replay it.
 
 The explicit cleanup recovery accepts only a retained failed-cleanup job for the
 active sbx or microsandbox runtime where the request and evidence match the exact

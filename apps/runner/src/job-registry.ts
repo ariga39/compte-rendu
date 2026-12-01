@@ -86,6 +86,12 @@ export const createJobRegistry = () => {
       jobs.delete(job.id);
       jobsByRun.delete(`${job.runId}:${job.attempt}`);
     },
+    remove(jobId: string) {
+      const job = jobs.get(jobId);
+      if (job === undefined) return;
+      jobs.delete(job.id);
+      jobsByRun.delete(`${job.runId}:${job.attempt}`);
+    },
     activeCount() {
       return values().filter(
         (job) => job.state.status === 'queued' || job.state.status === 'running',

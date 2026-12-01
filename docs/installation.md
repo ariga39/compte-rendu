@@ -643,19 +643,21 @@ getent group kvm
 sudo usermod -aG kvm <RUNNER_USER>
 ```
 
-Throughout this section, `<RUNNER_UNIT>` is the complete systemd user unit
-filename ending in `.service`, for example `compte-rendu-runner.service`. Stop
-the idle Runner and any running daemon before replacing them, so the explicit
-daemon startup below cannot `--detach` into the stale daemon:
+For a user service, check the groups available to the **user manager** before
+starting the Runner. If the probe fails after adding group membership, restart
+the user's manager during host maintenance and repeat the probe. Restarting that
+manager interrupts its other services.
 
 ```sh
-systemctl --user stop <RUNNER_UNIT>
-sbx daemon stop
+systemd-run --user --wait --pipe /bin/sh -c 'id && test -r /dev/kvm && test -w /dev/kvm'
 ```
 
-For a first installation, create a minimal base unit that reads the environment
-file above. `sg kvm` sets the command's effective group to `kvm` from the
-current `/etc/group` and passes that effective group to its descendants:
+Build the Runner and copy the **entire** `apps/runner/dist/` into an immutable
+release directory, including the job worker and shared JavaScript chunks.
+Set `<RELEASE_DIR>` to that absolute directory. Keep the same evidence root
+and service account across releases. Instances sharing an account need distinct
+evidence roots. If setting `RUNNER_RUNTIME_DIR`, use a distinct, short,
+absolute, private directory per instance that survives service restarts.
 
 ```ini
 # ~/.config/systemd/user/<RUNNER_UNIT>
@@ -666,8 +668,10 @@ Description=Compte rendu Runner
 WorkingDirectory=<REPO_ROOT>
 Environment=PATH=<SBX_BIN_DIR>:<NODE_BIN_DIR>:/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=<ABSOLUTE_RUNNER_ENV_FILE>
+Environment=RUNNER_RELEASE_ID=<RELEASE_REVISION>
 UnsetEnvironment=SSH_AUTH_SOCK SSH_AGENT_PID
-ExecStart=/usr/bin/sg kvm -c "<SBX_BIN_DIR>/sbx daemon start --detach && exec <ABSOLUTE_NODE> <REPO_ROOT>/apps/runner/dist/runner.js"
+ExecStart=<ABSOLUTE_NODE> <RELEASE_DIR>/runner.js
+KillMode=process
 Restart=on-failure
 RestartSec=5
 
@@ -675,51 +679,33 @@ RestartSec=5
 WantedBy=default.target
 ```
 
-A `systemd --user` service does not inherit the login shell PATH, and the
-Runner invokes `sbx` by name, so `PATH` must include the `sbx` binary directory,
-the Node.js binary directory, and the system sbin/bin directories (the daemon
-also needs `mkfs.ext4`). Preserve an existing `path.conf` drop-in if present;
-otherwise add the equivalent `PATH` to the existing unit or a drop-in.
+The Node listener is systemd's main process. `KillMode=process` lets admitted
+jobs and their Sandbox calls continue when that listener is replaced. For a
+system unit, set `User=<RUNNER_USER>` and `SupplementaryGroups=kvm` and install
+under `multi-user.target`. When changing `ExecStart` in a drop-in, clear the old
+command with an empty `ExecStart=` first.
 
-An existing deployment that already has a unit uses a drop-in instead; the bare
-`ExecStart=` line resets the inherited command before the replacement is added:
+For sbx, keep the CLI and system sbin directories on the unit PATH (the daemon
+uses `mkfs.ext4`). The first backend readiness probe can start the daemon. A
+daemon previously started without KVM access needs a one-time restart after all
+its users have drained. Leave a working daemon running through compatible
+listener updates.
 
-```ini
-# ~/.config/systemd/user/<RUNNER_UNIT>.d/kvm.conf
-[Service]
-UnsetEnvironment=SSH_AUTH_SOCK SSH_AGENT_PID
-ExecStart=
-ExecStart=/usr/bin/sg kvm -c "<SBX_BIN_DIR>/sbx daemon start --detach && exec <ABSOLUTE_NODE> <REPO_ROOT>/apps/runner/dist/runner.js"
-```
-
-Keep deployment variables in the environment file rather than inlining
-credentials in the unit. Do not use `ExecStartPre` for the daemon: systemd kills
-leftover `ExecStartPre` children before `ExecStart`, so the daemon would not
-survive. Do not add a `--policy` flag to `sbx daemon start`; host policy is
-initialized once above.
-
-Enable lingering so the user service starts at boot and survives the last login
-session ending:
+Enable lingering for the user service, then start it:
 
 ```sh
 sudo loginctl enable-linger <RUNNER_USER>
 systemctl --user daemon-reload
 systemctl --user enable --now <RUNNER_UNIT>
-```
-
-Prove the effective permissions in the actual service process and in the newly
-started daemon rather than in the operator shell. `sg kvm` sets the effective
-GID, so compare the effective `Gid:` field (the second field) with the `kvm` GID
-from `getent group kvm`; `Groups:` may or may not also list it:
-
-```sh
-systemctl --user show -p MainPID --value <RUNNER_UNIT>
+systemctl --user show <RUNNER_UNIT> -p MainPID -p KillMode
+readlink /proc/<MAINPID>/exe
 grep -E '^(Gid|Groups):' /proc/<MAINPID>/status
 sandboxd_dir="$(dirname "$(sbx daemon status | awk '/^Socket:/ {print $2}')")"
 grep -E '^(Gid|Groups):' "/proc/$(cat "$sandboxd_dir/sandboxd.pid")/status"
 ```
 
-The effective `Gid:` in both outputs must equal the `kvm` GID. Then create, run
+Verify that the main process is Node and that the Runner and sbx daemon have
+the KVM group as their effective or supplementary GID. Then create, run
 a harmless command in, and destroy one real Sandbox through that service-started
 daemon with plain `sbx` client calls, and confirm no scoped probe resource
 remains:
