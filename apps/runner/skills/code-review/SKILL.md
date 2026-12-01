@@ -85,6 +85,7 @@ On a re-review of an open pull request, start from the incremental change since 
 - Identify this App's most recent prior review by its author, run marker and body, then read the `commit.oid` recorded for it.
 - Run `git diff --find-renames <priorCommitOid> <headSha>` and review that increment first.
 - When judging cross-commit effects, regressions, or whether a prior blocker is resolved, you may inspect the full pull-request diff (`mergeBaseSha..headSha`).
+- If the prior review explicitly reported incomplete evidence or coverage, review the full pull-request diff (`mergeBaseSha..headSha`) instead of only the increment, so original changes it could not assess are not silently approved. A `comment` that only flags an owner decision or trade-off is not an incomplete review.
 - If history was rebased or rewritten, or the prior commit SHA is no longer locally reachable, fall back naturally to the full pull-request diff.
 - Confirm that each previously raised blocker is genuinely resolved rather than worked around or shifted elsewhere.
 - **Respect settled author responses.** When prior review threads or comments show that an issue was resolved or reasonably rejected—for example an intentional trade-off, a mistaken finding, or explicit out-of-scope—raise it again only when new evidence changes the conclusion.
