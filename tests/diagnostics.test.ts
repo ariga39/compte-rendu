@@ -621,13 +621,15 @@ describe('diagnostics command', () => {
       readonly envelopeRunId?: string;
       readonly envelopeJobId?: string;
       readonly envelopeEvidenceId?: string;
+      readonly sessionIds?: readonly string[];
       readonly exportSessionId?: string;
     };
     const makeSources = async (override: Override = {}): Promise<DiagnosticSources> => {
       const envelopeRunId = override.envelopeRunId ?? runId;
       const envelopeJobId = override.envelopeJobId ?? jobId;
       const envelopeEvidenceId = override.envelopeEvidenceId ?? evidenceId;
-      const exportSessionId = override.exportSessionId ?? sessionId;
+      const sessionIds = override.sessionIds ?? [sessionId];
+      const exportSessionId = override.exportSessionId ?? sessionIds[0]!;
       const manifest = await artifact(
         JSON.stringify({
           jobId: envelopeJobId,
@@ -636,7 +638,7 @@ describe('diagnostics command', () => {
           evidenceId: envelopeEvidenceId,
           sandboxName: 'sandbox-correlated',
           sandboxId: 'sandbox-correlated',
-          sessionIds: [sessionId],
+          sessionIds,
           terminal: { status: 'succeeded' },
           evidence: { id: evidenceId, status: 'complete' },
           complete: true,
@@ -646,7 +648,7 @@ describe('diagnostics command', () => {
       const opencodeJsonl = await artifact('');
       const opencodeStderr = await artifact('');
       const validatedReview = await artifact('review');
-      const opencodeSessionList = await artifact(JSON.stringify([{ id: sessionId }]));
+      const opencodeSessionList = await artifact(JSON.stringify(sessionIds.map((id) => ({ id }))));
       const opencodeExport = await artifact(
         JSON.stringify({ info: { id: exportSessionId }, messages: [] }),
       );
@@ -728,6 +730,19 @@ describe('diagnostics command', () => {
       await runDiagnosticCommand(['run:run-correlated'], await makeSources()),
     ) as Record<string, unknown>;
     expect(report).toMatchObject({ evidence: { available: true }, missingSources: [] });
+
+    // Multiple top-level stages are valid when the manifest matches the
+    // archived root list exactly and the uploaded export belongs to a root.
+    const multiRootReport = JSON.parse(
+      await runDiagnosticCommand(
+        ['run:run-correlated'],
+        await makeSources({
+          sessionIds: ['ses-secondary', sessionId],
+          exportSessionId: sessionId,
+        }),
+      ),
+    ) as Record<string, unknown>;
+    expect(multiRootReport).toMatchObject({ evidence: { available: true }, missingSources: [] });
 
     const cases: ReadonlyArray<{ readonly name: string; readonly override: Override }> = [
       { name: 'stale key', override: { key: 'reviews/old-run' } },

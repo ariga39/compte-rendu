@@ -21,7 +21,7 @@ import { decodeSessionExport } from './opencode-multi-review.js';
 import type { RecordLog, WarnLog } from './operational-log.js';
 import { currentEpochMillis, currentIso, delayMillis } from './runner-clock.js';
 import type { SandboxRuntimeKind } from './sandbox-runtime.js';
-import { uniqueSessionIdFrom, type RunnerFailureCauseValue } from './opencode-config.js';
+import type { RunnerFailureCauseValue } from './opencode-config.js';
 
 export const DEFAULT_DESTROY_RETRY_DELAYS_MS = [0, 3_000, 10_000] as const;
 const ARCHIVE_PHASE_TIMEOUT_MS = 2 * 60 * 1000;
@@ -176,7 +176,6 @@ export const finalizeExecution = async (
     await collectJobUsage(job, { llmServiceClient, warn });
   }
 
-  const submissionSessionId = agent === undefined ? undefined : uniqueSessionIdFrom(agent.stdout);
   let evidenceComplete = false;
   let evidenceFailure: string | undefined;
   let sessionTerminal = false;
@@ -192,9 +191,10 @@ export const finalizeExecution = async (
             commands.runArchive(job, program, args, archiveDeadlineAt, processOptions, diagnostic),
         },
         agent,
-        submissionSessionId,
+        primarySessionId: job.primarySessionId,
         multiSelection: job.input.reviewConfiguration?.selection ?? undefined,
-        sessionIds: job.sessionIds,
+        rootSessionIds: job.rootSessionIds,
+        childSessionIds: job.childSessionIds,
       });
       evidenceComplete = archived.complete;
       sessionTerminal = archived.terminal;
@@ -221,23 +221,28 @@ export const finalizeExecution = async (
     }
   }
   // Raw stream observation survives pre-write redaction: an actual job
-  // credential in model output is never publishable even when the evidence
+  // credential in any stage output is never publishable even when the evidence
   // files no longer contain the secret.
-  if (agent?.credentialObserved === true) {
+  const credentialObserved =
+    agent?.credentialObserved === true || job.stageRuns.some((stage) => stage.credentialObserved);
+  if (credentialObserved) {
     failure ??= { reason: 'evidence' };
     if (evidenceReady) {
       evidenceComplete = false;
       evidenceFailure = 'credential-in-output';
     }
   }
-  // A process that echoed the grant into its output must fail closed: the
+  // A stage that echoed the grant into its output must fail closed: the
   // evidence copy is scrubbed, but a review carrying the token is never
   // published as a modified result.
   const echoedGrant =
     job.grantToken !== undefined &&
     job.grantToken.length > 0 &&
     (agent?.stdout.includes(job.grantToken) === true ||
-      agent?.stderr?.includes(job.grantToken) === true);
+      agent?.stderr?.includes(job.grantToken) === true ||
+      job.stageRuns.some(
+        (stage) => stage.stdout.includes(job.grantToken!) || stage.stderr.includes(job.grantToken!),
+      ));
   if (echoedGrant && failure === undefined) {
     failure = { reason: 'agent' };
   }
@@ -274,7 +279,7 @@ export const finalizeExecution = async (
         }
       };
       const sessions: unknown[] = [];
-      for (const sessionId of job.sessionIds) {
+      for (const sessionId of [...job.rootSessionIds, ...job.childSessionIds]) {
         const info = await readSessionInfo(sessionId);
         sessions.push({
           sessionId,
@@ -296,7 +301,7 @@ export const finalizeExecution = async (
                 reviewers: [...multiSelection.reviewers],
                 synthesis: multiSelection.synthesis,
               },
-              rootSessionId: job.sessionIds[0] ?? null,
+              rootSessionId: job.primarySessionId ?? null,
               sessions,
             }
           : {
@@ -397,12 +402,18 @@ export const finalizeExecution = async (
           stderrTruncated: agent?.stderrTruncated ?? false,
           streamError: agent?.streamError ?? false,
         },
-        // The archived `opencode session list` enumerates roots only, and
-        // Core requires the manifest list to match it exactly. A multi job
-        // keeps every child in `job.sessionIds` for archive, validation and
-        // redaction, but serializes only the root here; child provenance
-        // remains in multiReview and multi-review.json.
-        sessionIds: multiSelection === undefined ? job.sessionIds : job.sessionIds.slice(0, 1),
+        // The archived `opencode session list` enumerates root sessions only,
+        // and Core requires the manifest list to match it exactly. Additional
+        // stages are separate roots, not children; every root is serialized
+        // while child provenance stays in `multiReview` and multi-review.json.
+        sessionIds: job.rootSessionIds,
+        stages: job.stageRuns.map((stage) => ({
+          name: stage.name,
+          agent: stage.agent,
+          model: stage.model,
+          ...(stage.sessionId === undefined ? {} : { sessionId: stage.sessionId }),
+          status: stage.status,
+        })),
         ...(multiSelection === undefined
           ? {}
           : {
@@ -527,7 +538,6 @@ export const finalizeExecution = async (
       usage: job.usage,
       sandbox: job.state.sandbox,
       evidence: job.state.evidence,
-      sessionIds: job.sessionIds,
       timestamps: {
         executionStartedAt: job.executionStartedAt,
         submissionCompletedAt: job.submissionCompletedAt,
@@ -572,7 +582,7 @@ export const finalizeExecution = async (
       evidencePath,
       identity: { id: job.id, runId: job.input.runId, attempt: job.input.attempt },
       evidence: job.state.evidence,
-      sessionIds: job.sessionIds,
+      primarySessionId: job.primarySessionId,
       timestamps: {
         executionStartedAt: job.executionStartedAt,
         submissionCompletedAt: job.submissionCompletedAt,

@@ -824,8 +824,18 @@ describe('Runner Job HTTP interface', () => {
       sandbox: { cleanup: 'destroyed' },
     });
     expect(manifest).toMatchObject({
+      agent: { exitCode: 1 },
       terminal: { status: 'succeeded' },
       result: structuredResult(markdown),
+      stages: [
+        {
+          name: 'review',
+          agent: 'review',
+          model: 'compte-rendu/deepseek-review',
+          sessionId: 'scenario-session',
+          status: 'succeeded',
+        },
+      ],
     });
     const callback = await callbacks[0]!.json();
     expect(callback).toMatchObject({ status: 'succeeded', result: structuredResult(markdown) });

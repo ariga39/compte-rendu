@@ -8,9 +8,16 @@ import {
   remainingExecutionMs,
   updateJobState,
   type ExecutionJob,
+  type StageRunRecord,
+  type StageRunStatus,
 } from './execution-job.js';
 import { currentEpochMillis, currentIso } from './runner-clock.js';
-import type { SandboxBackend, SandboxExecPort } from './sandbox-runtime.js';
+import type {
+  JobSandbox,
+  RunnerProcessResult,
+  SandboxBackend,
+  SandboxExecPort,
+} from './sandbox-runtime.js';
 import { SandboxCreateError } from './sandbox-runtime.js';
 import {
   MAX_AGENT_OUTPUT_BYTES,
@@ -50,6 +57,118 @@ export interface AgentStageResult {
   readonly failure?: JobFailure;
   readonly executionCause?: RunnerFailureCauseValue;
 }
+
+export interface SandboxStageOptions {
+  readonly sandbox: JobSandbox;
+  readonly port: SandboxExecPort;
+  readonly evidencePath: string;
+  readonly name: string;
+  readonly agent: string;
+  readonly model: string;
+  readonly prompt: string;
+  readonly timeoutMs?: number;
+  readonly sessionId?: string;
+  readonly jsonlFile?: string;
+  readonly stderrFile?: string;
+  readonly fileAppend?: boolean;
+}
+
+export interface SandboxStageRun {
+  readonly process: RunnerProcessResult;
+  readonly sessionId: string | undefined;
+}
+
+const mergedStageRecord = (previous: StageRunRecord, next: StageRunRecord): StageRunRecord => ({
+  ...next,
+  stdout: previous.stdout + next.stdout,
+  stderr: previous.stderr + next.stderr,
+  sessionId: next.sessionId ?? previous.sessionId,
+  credentialObserved: previous.credentialObserved || next.credentialObserved,
+  result: previous.result,
+  status: next.status === 'succeeded' ? previous.status : next.status,
+});
+
+const markPrimaryStageSucceeded = (job: ExecutionJob) => {
+  const index = job.stageRuns.findIndex((stage) => stage.name === 'review');
+  if (index === -1) return;
+  const stage = job.stageRuns[index]!;
+  if (stage.status === 'succeeded') return;
+  // The raw process exit remains in the stage stdout and manifest.agent. A
+  // validated review after a known provider recovery is a successful stage.
+  job.stageRuns[index] = { ...stage, status: 'succeeded' };
+};
+
+/**
+ * Runs one independent OpenCode stage in the shared Sandbox. The primary
+ * review stage keeps the R2-required `opencode.jsonl`/`opencode.stderr`
+ * names; every additional stage owns `stage-<name>.*`. Each call records a
+ * bounded observation and never changes which stage supplies the published
+ * review result.
+ */
+export const runSandboxStage = async (
+  job: ExecutionJob,
+  options: SandboxStageOptions,
+): Promise<SandboxStageRun> => {
+  const remaining = remainingExecutionMs(job);
+  const budgetMs = Math.max(0, Math.min(options.timeoutMs ?? remaining, remaining));
+  const jsonlFile = options.jsonlFile ?? `stage-${options.name}.jsonl`;
+  const stderrFile = options.stderrFile ?? `stage-${options.name}.stderr`;
+  const process: RunnerProcessResult =
+    job.abortRequested || budgetMs <= 0
+      ? {
+          exitCode: 1,
+          stdout: '',
+          timedOut: budgetMs <= 0 && !job.abortRequested,
+          truncated: false,
+        }
+      : await options.sandbox.exec(
+          [
+            'opencode',
+            'run',
+            '--standalone',
+            '--format',
+            'json',
+            '--model',
+            options.model,
+            ...(options.sessionId === undefined ? [] : ['--session', options.sessionId]),
+            '--agent',
+            options.agent,
+            options.prompt,
+          ],
+          options.port,
+          {
+            captureStdout: true,
+            captureStderr: true,
+            maxBytes: MAX_AGENT_OUTPUT_BYTES,
+            timeoutMs: budgetMs,
+            stdoutFilePath: join(options.evidencePath, jsonlFile),
+            stderrFilePath: join(options.evidencePath, stderrFile),
+            ...(options.fileAppend === true ? { fileAppend: true } : {}),
+          },
+        );
+  const sessionId = uniqueSessionIdFrom(process.stdout);
+  const status: StageRunStatus = job.abortRequested
+    ? 'aborted'
+    : process.timedOut || process.exitCode !== 0 || process.streamError === true
+      ? 'failed'
+      : 'succeeded';
+  const record: StageRunRecord = {
+    name: options.name,
+    agent: options.agent,
+    model: options.model,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    jsonlFile,
+    stderrFile,
+    status,
+    credentialObserved: process.credentialObserved === true,
+    stdout: process.stdout,
+    stderr: process.stderr ?? '',
+  };
+  const existingIndex = job.stageRuns.findIndex((stage) => stage.name === options.name);
+  if (existingIndex === -1) job.stageRuns.push(record);
+  else job.stageRuns[existingIndex] = mergedStageRecord(job.stageRuns[existingIndex]!, record);
+  return { process, sessionId };
+};
 
 /**
  * Stages the isolated OpenCode configuration and sandbox, runs the GitHub
@@ -187,32 +306,23 @@ export const runAgentStage = async (
   };
   job.submissionIdentity = submissionIdentity;
   job.executionModel = agentModel;
-  const agent = await sandbox.exec(
-    [
-      'opencode',
-      'run',
-      '--standalone',
-      '--format',
-      'json',
-      '--model',
-      agentModel!,
-      '--agent',
-      agentName,
-      agentPrompt,
-    ],
-    setupPort,
-    {
-      captureStdout: true,
-      captureStderr: true,
-      maxBytes: MAX_AGENT_OUTPUT_BYTES,
-      timeoutMs: agentRemaining,
-      stdoutFilePath: join(evidencePath, 'opencode.jsonl'),
-      stderrFilePath: join(evidencePath, 'opencode.stderr'),
-    },
-  );
+  const agentStage = await runSandboxStage(job, {
+    sandbox,
+    port: setupPort,
+    evidencePath,
+    name: 'review',
+    agent: agentName,
+    model: agentModel!,
+    prompt: agentPrompt,
+    timeoutMs: agentRemaining,
+    jsonlFile: 'opencode.jsonl',
+    stderrFile: 'opencode.stderr',
+  });
+  const agent = agentStage.process;
   job.agent = agent;
   job.agentEndedAt = Date.now();
-  const sessionId = uniqueSessionIdFrom(agent.stdout);
+  const sessionId = agentStage.sessionId;
+  if (sessionId !== undefined) job.primarySessionId = sessionId;
   const initialStdout = parseResult(agent.stdout, sessionId);
   const recoveredProvider = agent.exitCode === 1 && (initialStdout.recoveredErrors ?? 0) > 0;
   if (
@@ -265,32 +375,21 @@ export const runAgentStage = async (
       needsCorrection
     ) {
       job.agentEndedAt = undefined;
-      const reminder = await sandbox.exec(
-        [
-          'opencode',
-          'run',
-          '--standalone',
-          '--session',
-          sessionId,
-          '--format',
-          'json',
-          '--model',
-          agentModel!,
-          '--agent',
-          agentName,
-          reviewCorrectionPrompt,
-        ],
-        setupPort,
-        {
-          captureStdout: true,
-          captureStderr: true,
-          maxBytes: MAX_AGENT_OUTPUT_BYTES,
-          timeoutMs: Math.min(SUBMIT_REMINDER_BUDGET_MS, remaining),
-          stdoutFilePath: join(evidencePath, 'opencode.jsonl'),
-          stderrFilePath: join(evidencePath, 'opencode.stderr'),
-          fileAppend: true,
-        },
-      );
+      const reminderStage = await runSandboxStage(job, {
+        sandbox,
+        port: setupPort,
+        evidencePath,
+        name: 'review',
+        agent: agentName,
+        model: agentModel!,
+        prompt: reviewCorrectionPrompt,
+        sessionId,
+        timeoutMs: Math.min(SUBMIT_REMINDER_BUDGET_MS, remaining),
+        jsonlFile: 'opencode.jsonl',
+        stderrFile: 'opencode.stderr',
+        fileAppend: true,
+      });
+      const reminder = reminderStage.process;
       job.agentEndedAt = Date.now();
       const reminderParsed = parseResult(reminder.stdout, sessionId);
       const reminderRecovered = (reminderParsed.recoveredErrors ?? 0) > 0;
@@ -359,7 +458,7 @@ export const resolveReviewResult = async (
     { readonly result: StructuredReviewResult } | { readonly cause: RunnerFailureCauseValue }
   > => {
     if (multiSelection === undefined) return { cause: 'result-schema-failure' };
-    const rootSessionId = job.sessionIds[0];
+    const rootSessionId = job.primarySessionId;
     if (rootSessionId === undefined) return { cause: 'result-schema-failure' };
     const readExport = async (sessionId: string): Promise<unknown> => {
       try {
@@ -399,7 +498,7 @@ export const resolveReviewResult = async (
       sessionId: string;
       model: string;
     }> = [];
-    for (const sessionId of job.sessionIds.slice(1)) {
+    for (const sessionId of job.childSessionIds) {
       const info = decodeSessionExport(await readExport(sessionId))?.info;
       if (info === undefined || info.parentID !== rootSessionId) continue;
       const model = info.model;
@@ -506,6 +605,7 @@ export const resolveReviewResult = async (
         };
       }
     }
+    if (result !== undefined) markPrimaryStageSucceeded(job);
     if (result !== undefined && evidenceReady) {
       try {
         await writeFile(join(evidencePath, 'validated-review.md'), result.markdown, {

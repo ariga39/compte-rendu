@@ -59,6 +59,7 @@ export const redactEvidenceTextFiles = async (
     'validated-review.md',
     'opencode-session-list.json',
     'multi-review.json',
+    ...entries.filter((name) => /^stage-[a-z0-9-]+\.(jsonl|stderr)$/.test(name)),
     ...entries.filter((name) => /^opencode-child-sessions-[1-9]\d*\.json$/.test(name)),
     ...entries.filter((name) => /^opencode-export-[A-Za-z0-9._:-]+\.json$/.test(name)),
   ]) {
@@ -119,9 +120,10 @@ export const archiveEvidence = async (input: {
   readonly sandbox: JobSandbox;
   readonly archivePort: SandboxExecPort;
   readonly agent: RunnerProcessResult | undefined;
-  readonly submissionSessionId: string | undefined;
+  readonly primarySessionId: string | undefined;
   readonly multiSelection: MultiReviewSelection | undefined;
-  readonly sessionIds: string[];
+  readonly rootSessionIds: string[];
+  readonly childSessionIds: string[];
 }): Promise<{
   readonly complete: boolean;
   readonly terminal: boolean;
@@ -131,9 +133,10 @@ export const archiveEvidence = async (input: {
     sandbox,
     archivePort,
     agent,
-    submissionSessionId,
+    primarySessionId,
     multiSelection,
-    sessionIds,
+    rootSessionIds,
+    childSessionIds,
   } = input;
   let complete = agent?.streamError !== true;
   let terminal = false;
@@ -199,7 +202,13 @@ export const archiveEvidence = async (input: {
       if (sessionIdsValue === undefined || sessionIdsValue.length === 0) {
         complete = false;
       } else {
-        sessionIds.push(...sessionIdsValue);
+        rootSessionIds.push(...sessionIdsValue);
+        // The primary review session must be one of the sessions the Sandbox
+        // reports. A main stage that produced a valid session but cannot be
+        // exported is incomplete evidence.
+        if (primarySessionId !== undefined && !sessionIdsValue.includes(primarySessionId)) {
+          complete = false;
+        }
         const exportSession = async (sessionId: string): Promise<boolean> => {
           const exportPath = join(evidencePath, `opencode-export-${sessionId}.json`);
           const sandboxExportPath = `${evidenceRoot}/opencode-export-${sessionId}.json`;
@@ -227,78 +236,78 @@ export const archiveEvidence = async (input: {
             complete = false;
             continue;
           }
-          if (sessionId === submissionSessionId) {
+          if (sessionId === primarySessionId) {
             terminal = await sessionExportSucceeded(
               join(evidencePath, `opencode-export-${sessionId}.json`),
               sessionId,
             );
           }
         }
-        if (multiSelection !== undefined) {
-          if (sessionIdsValue.length !== 1) {
-            complete = false;
-          } else {
-            const rootSessionId = sessionIdsValue[0]!;
-            // Follow native session.list pagination: request the parent
-            // filter plus the previous page's next cursor, and keep going
-            // until an empty page or an enumeration error. Child evidence is
-            // best effort; duplicate records are skipped and repeated cursors
-            // stop enumeration. Every readable raw page is retained.
-            const listChildSessions = async (): Promise<readonly ChildSession[] | undefined> => {
-              const collected: ChildSession[] = [];
-              const seenIds = new Set<string>();
-              const seenCursors = new Set<string>();
-              let cursor: string | null = null;
-              for (let page = 1; page <= MAX_CHILD_SESSION_PAGES; page += 1) {
-                const args = [
-                  'opencode',
-                  'api',
-                  '--standalone',
-                  'session.list',
-                  '--param',
-                  `parentID=${rootSessionId}`,
-                ];
-                if (cursor !== null) args.push('--param', `cursor=${cursor}`);
-                const listed = await sandbox.exec(args, archivePort, {
-                  captureStdout: true,
-                  maxBytes: MAX_AGENT_OUTPUT_BYTES,
-                });
-                if (
-                  listed.exitCode !== 0 ||
-                  listed.timedOut ||
-                  listed.truncated ||
-                  listed.stdout.length === 0
-                ) {
-                  return undefined;
-                }
-                await writeFile(
-                  join(evidencePath, `opencode-child-sessions-${page}.json`),
-                  listed.stdout,
-                  { mode: 0o600 },
-                );
-                const parsed = parseChildSessionPage(listed.stdout);
-                if (parsed === undefined) return undefined;
-                for (const child of parsed.data) {
-                  if (seenIds.has(child.id)) continue;
-                  seenIds.add(child.id);
-                  collected.push(child);
-                }
-                if (parsed.data.length === 0) return collected;
-                const next = parsed.cursor.next;
-                if (next === null) return collected;
-                if (next === cursor || seenCursors.has(next)) return collected;
-                seenCursors.add(next);
-                cursor = next;
+        if (
+          multiSelection !== undefined &&
+          primarySessionId !== undefined &&
+          sessionIdsValue.includes(primarySessionId)
+        ) {
+          const rootSessionId = primarySessionId;
+          // Follow native session.list pagination: request the parent
+          // filter plus the previous page's next cursor, and keep going
+          // until an empty page or an enumeration error. Child evidence is
+          // best effort; duplicate records are skipped and repeated cursors
+          // stop enumeration. Every readable raw page is retained.
+          const listChildSessions = async (): Promise<readonly ChildSession[] | undefined> => {
+            const collected: ChildSession[] = [];
+            const seenIds = new Set<string>();
+            const seenCursors = new Set<string>();
+            let cursor: string | null = null;
+            for (let page = 1; page <= MAX_CHILD_SESSION_PAGES; page += 1) {
+              const args = [
+                'opencode',
+                'api',
+                '--standalone',
+                'session.list',
+                '--param',
+                `parentID=${rootSessionId}`,
+              ];
+              if (cursor !== null) args.push('--param', `cursor=${cursor}`);
+              const listed = await sandbox.exec(args, archivePort, {
+                captureStdout: true,
+                maxBytes: MAX_AGENT_OUTPUT_BYTES,
+              });
+              if (
+                listed.exitCode !== 0 ||
+                listed.timedOut ||
+                listed.truncated ||
+                listed.stdout.length === 0
+              ) {
+                return undefined;
               }
-              return undefined;
-            };
-            // Child sessions are best-effort provenance. Unavailable or
-            // extra children never fail the job and never cap the roster.
-            const listed = await listChildSessions();
-            if (listed !== undefined) {
-              for (const child of listed) {
-                if (await exportSession(child.id)) sessionIds.push(child.id);
+              await writeFile(
+                join(evidencePath, `opencode-child-sessions-${page}.json`),
+                listed.stdout,
+                { mode: 0o600 },
+              );
+              const parsed = parseChildSessionPage(listed.stdout);
+              if (parsed === undefined) return undefined;
+              for (const child of parsed.data) {
+                if (seenIds.has(child.id)) continue;
+                seenIds.add(child.id);
+                collected.push(child);
               }
+              if (parsed.data.length === 0) return collected;
+              const next = parsed.cursor.next;
+              if (next === null) return collected;
+              if (next === cursor || seenCursors.has(next)) return collected;
+              seenCursors.add(next);
+              cursor = next;
+            }
+            return undefined;
+          };
+          // Child sessions are best-effort provenance. Unavailable or extra
+          // children never fail the job and never cap the roster.
+          const listed = await listChildSessions();
+          if (listed !== undefined) {
+            for (const child of listed) {
+              if (await exportSession(child.id)) childSessionIds.push(child.id);
             }
           }
         }
@@ -326,7 +335,11 @@ export const archiveEvidence = async (input: {
     complete = false;
   }
   if (!(await hasNonemptyFile((file) => file.endsWith('.log')))) complete = false;
-  if (sessionIds.some((sessionId) => !files.includes(`opencode-export-${sessionId}.json`))) {
+  if (
+    [...rootSessionIds, ...childSessionIds].some(
+      (sessionId) => !files.includes(`opencode-export-${sessionId}.json`),
+    )
+  ) {
     complete = false;
   }
   return { complete, terminal };
@@ -411,10 +424,10 @@ const uploadedEvidence = async (input: {
     readonly id: string;
     readonly status: 'pending' | 'complete' | 'incomplete';
   };
-  readonly sessionIds: readonly string[];
+  readonly primarySessionId: string | undefined;
 }) => {
-  const { evidencePath, evidence, sessionIds } = input;
-  const sessionId = sessionIds[0];
+  const { evidencePath, evidence, primarySessionId } = input;
+  const sessionId = primarySessionId;
   // Preserve small readable metadata first. Large logs consume what remains so
   // a single oversized export cannot make the rest of the archive unreadable.
   const specs: EvidenceArtifactSpec[] = [
@@ -494,7 +507,6 @@ export interface CallbackDeliveryInput {
     readonly id: string;
     readonly status: 'pending' | 'complete' | 'incomplete';
   };
-  readonly sessionIds: readonly string[];
   readonly timestamps: {
     readonly executionStartedAt?: string | undefined;
     readonly submissionCompletedAt?: string | undefined;
@@ -517,7 +529,7 @@ export interface EvidenceUploadDeliveryInput {
     readonly id: string;
     readonly status: 'pending' | 'complete' | 'incomplete';
   };
-  readonly sessionIds: readonly string[];
+  readonly primarySessionId: string | undefined;
   readonly timestamps: CallbackDeliveryInput['timestamps'];
 }
 
@@ -624,7 +636,7 @@ const sendEvidence = async (
     evidence: await uploadedEvidence({
       evidencePath: input.evidencePath,
       evidence: input.evidence,
-      sessionIds: input.sessionIds,
+      primarySessionId: input.primarySessionId,
     }),
     timestamps: input.timestamps,
   };
