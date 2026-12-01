@@ -905,6 +905,47 @@ test('browsing makes no requests to external hosts', async ({ page, harness, bas
   expect(external).toEqual([]);
 });
 
+test('detail shows the Architect start only when the job recorded one', async ({
+  page,
+  harness,
+  base,
+}) => {
+  const milestones = [
+    { stage: 'checkout' as const, startedAt: '2026-10-16T12:00:06.000Z' },
+    { stage: 'sandbox' as const, startedAt: '2026-10-16T12:00:08.000Z' },
+    { stage: 'agent' as const, startedAt: '2026-10-16T12:00:16.000Z' },
+  ];
+  harness.setHandler((url) => {
+    const runId = url.pathname.split('/').at(-1) ?? '';
+    return ok(
+      detailData(
+        task({
+          runId,
+          status: 'scheduled',
+          dispatch: 'claimed',
+          stage: 'agent',
+          claimedAt: '2026-10-16T12:00:04.000Z',
+          cleanup: 'pending',
+        }),
+        runId === 'run-architect'
+          ? [...milestones, { stage: 'architect', startedAt: '2026-10-16T12:00:30.000Z' }]
+          : milestones,
+      ),
+    );
+  });
+
+  await page.goto(`${base}/jobs/run-architect`);
+  await page.waitForSelector('.timeline');
+  const architect = page.locator('.timeline li[data-stage="architect"]');
+  await expect(architect.locator('strong')).toHaveText('Architect reviewing');
+  await expect(architect).toHaveAttribute('aria-current', 'step');
+
+  await page.goto(`${base}/jobs/run-without-architect`);
+  await page.waitForSelector('.timeline');
+  await expect(page.locator('.timeline li[data-stage="architect"]')).toHaveCount(0);
+  await expect(page.locator('#content')).not.toContainText('Architect reviewing');
+});
+
 test('detail renders milestones, failure category and the public PR link', async ({
   page,
   harness,

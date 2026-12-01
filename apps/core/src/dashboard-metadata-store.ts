@@ -284,7 +284,21 @@ export const mergeMilestones = (
   const byStage = new Map<ProgressStage, ProgressMilestone>();
   for (const milestone of parseMilestones(existing)) byStage.set(milestone.stage, milestone);
   for (const milestone of incoming) {
-    if (!byStage.has(milestone.stage)) byStage.set(milestone.stage, milestone);
+    const current = byStage.get(milestone.stage);
+    if (current === undefined) {
+      byStage.set(milestone.stage, milestone);
+      continue;
+    }
+    // The Architect start is additional metadata on the immutable agent
+    // milestone. Fill it in from a later snapshot without replacing the
+    // milestone's original start time or an already recorded Architect start.
+    if (
+      milestone.stage === 'agent' &&
+      current.architectStartedAt === undefined &&
+      milestone.architectStartedAt !== undefined
+    ) {
+      byStage.set('agent', { ...current, architectStartedAt: milestone.architectStartedAt });
+    }
   }
   return JSON.stringify(REVIEW_PROGRESS_STAGES.flatMap((stage) => byStage.get(stage) ?? []));
 };

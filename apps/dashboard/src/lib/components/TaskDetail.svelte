@@ -106,9 +106,15 @@
   const runtimeLabel = $derived(runtime === undefined ? 'Not recorded' : (runtimeLabels.get(runtime) ?? runtime));
   const timeline = $derived(dash.data ? mergeMilestones(dash.data.detail) : []);
   const currentStage = $derived(dash.data?.task.processing ?? dash.data?.task.stage);
-  const currentIndex = $derived(dash.data?.task.status === 'scheduled'
-    ? timeline.findLastIndex((entry) => entry.stage === currentStage)
-    : -1);
+  const currentIndex = $derived.by(() => {
+    if (!dash.data || dash.data.task.status !== 'scheduled') return -1;
+    const current = timeline.findLastIndex((entry) => entry.stage === currentStage);
+    // The Architect runs inside the agent stage: once its start is recorded,
+    // it is the current step until the lifecycle advances past the agent.
+    if (currentStage !== 'agent') return current;
+    const architect = timeline.findLastIndex((entry) => entry.stage === 'architect');
+    return architect > current ? architect : current;
+  });
   const lastGoodLabel = $derived(
     dash.lastGoodAt ? absoluteTime(new Date(dash.lastGoodAt).toISOString()) : 'not yet',
   );
