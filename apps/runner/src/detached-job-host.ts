@@ -207,7 +207,10 @@ export const createDetachedJobHost = (options: DetachedJobHostOptions): JobHost 
           'RUNNER_RUNTIME_DIR is too long for a Unix socket path; configure a shorter absolute directory',
         );
       }
-    })();
+    })().catch((error: unknown) => {
+      directoryReady = undefined;
+      throw error;
+    });
     return directoryReady;
   };
 
