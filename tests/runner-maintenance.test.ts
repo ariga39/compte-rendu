@@ -109,47 +109,62 @@ describe('Runner maintenance drain', () => {
       }
       expect(await status(runner)).toEqual({
         draining: false,
+        upgradeable: false,
         drained: false,
         activeJobs: 0,
+        pendingHandoffs: 0,
         claimInFlight: false,
         claimPollingHalted: false,
         cleanupBlockedJobs: 0,
+        discoveryBlocked: false,
       });
 
       await status(runner, 'POST', '/maintenance/drain');
       await vi.waitFor(async () => expect((await status(runner)).drained).toBe(true));
       expect(await status(runner)).toEqual({
         draining: true,
+        upgradeable: true,
         drained: true,
         activeJobs: 0,
+        pendingHandoffs: 0,
         claimInFlight: false,
         claimPollingHalted: false,
         cleanupBlockedJobs: 0,
+        discoveryBlocked: false,
       });
       expect(await status(runner, 'POST', '/maintenance/drain')).toEqual({
         draining: true,
+        upgradeable: true,
         drained: true,
         activeJobs: 0,
+        pendingHandoffs: 0,
         claimInFlight: false,
         claimPollingHalted: false,
         cleanupBlockedJobs: 0,
+        discoveryBlocked: false,
       });
 
       expect(await status(runner, 'POST', '/maintenance/resume')).toEqual({
         draining: false,
+        upgradeable: false,
         drained: false,
         activeJobs: 0,
+        pendingHandoffs: 0,
         claimInFlight: false,
         claimPollingHalted: false,
         cleanupBlockedJobs: 0,
+        discoveryBlocked: false,
       });
       expect(await status(runner, 'POST', '/maintenance/resume')).toEqual({
         draining: false,
+        upgradeable: false,
         drained: false,
         activeJobs: 0,
+        pendingHandoffs: 0,
         claimInFlight: false,
         claimPollingHalted: false,
         cleanupBlockedJobs: 0,
+        discoveryBlocked: false,
       });
     } finally {
       await runner.close();
@@ -238,11 +253,14 @@ describe('Runner maintenance drain', () => {
       await requested;
       expect(await status(runner, 'POST', '/maintenance/drain')).toEqual({
         draining: true,
+        upgradeable: false,
         drained: false,
         activeJobs: 0,
+        pendingHandoffs: 0,
         claimInFlight: true,
         claimPollingHalted: false,
         cleanupBlockedJobs: 0,
+        discoveryBlocked: false,
       });
       resolveClaim?.(Response.json(JSON.parse(job)));
       await expect(waitForTerminal(runner, 'maintenance-held-claim')).resolves.toMatchObject({
@@ -354,11 +372,14 @@ describe('Runner maintenance drain', () => {
       await vi.waitFor(async () => expect((await status(runner)).claimPollingHalted).toBe(true));
       expect(await status(runner, 'POST', '/maintenance/drain')).toEqual({
         draining: true,
+        upgradeable: false,
         drained: false,
         activeJobs: 0,
+        pendingHandoffs: 0,
         claimInFlight: false,
         claimPollingHalted: true,
         cleanupBlockedJobs: 0,
+        discoveryBlocked: false,
       });
       expect(await status(runner, 'POST', '/maintenance/resume')).toMatchObject({
         draining: false,
@@ -614,11 +635,14 @@ describe('Runner maintenance drain', () => {
       await vi.waitFor(async () => {
         expect(await status(runner, 'GET', '/maintenance')).toEqual({
           draining: true,
+          upgradeable: true,
           drained: false,
           activeJobs: 0,
+          pendingHandoffs: 0,
           claimInFlight: false,
           claimPollingHalted: false,
           cleanupBlockedJobs: 1,
+          discoveryBlocked: false,
         });
       });
       expect(await status(runner, 'POST', '/maintenance/resume')).toMatchObject({

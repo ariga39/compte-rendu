@@ -1,26 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { Option, Schema } from 'effect';
 import { REVIEW_ATTEMPT_BUDGET_MS, type OperationalLog } from '@compte-rendu/contracts';
-import {
-  createSandboxBackend,
-  sandboxBackendHealth,
-  type HostRun,
-  type RunnerProcess,
-  type SandboxBackend,
-} from './sandbox-runtime.js';
-import { createHostRun, runProcess } from './runner-process.js';
-import { createRelayLlmServiceClient } from './llm-service-client.js';
+import { sandboxBackendHealth, type SandboxBackend } from './sandbox-runtime.js';
+import { createRunnerRuntime } from './runner-runtime.js';
 import { createJobRegistry, createJobHandle, type JobHandle } from './job-registry.js';
 import { createCleanupReconciler } from './cleanup-reconciler.js';
 import { createClaimScheduler, type ClaimScheduler } from './claim-scheduler.js';
-import { createJobExecutor, type JobExecutionInput } from './job-executor.js';
-import { createReadTokenClient, type ReadTokenClient } from './read-token-client.js';
-import { createGrantRevoker } from './grant-revoker.js';
-import { createBoundedDelivery } from './evidence-store.js';
+import type { JobExecutionInput } from './job-executor.js';
 import { CleanupRecoveryRequest } from './callback-recovery.js';
-import { decodeReviewModelConfig } from './opencode-config.js';
+import { type HostedJobRecord, type JobHost } from './hosted-job.js';
+import { runProcess } from './runner-process.js';
 
 export type {
   RunnerDiagnostic,
@@ -31,24 +20,10 @@ export type {
 } from './sandbox-runtime.js';
 export { runProcess };
 
-const MODEL_PORT = '443';
-const GRANT_REVOKE_ATTEMPTS = 2;
-const GRANT_REVOKE_BUDGET_MS = 15 * 1000;
 const MAX_REQUEST_BYTES = 64 * 1024;
-const CALLBACK_REQUEST_TIMEOUT_MS = 30 * 1000;
-const EVIDENCE_REQUEST_TIMEOUT_MS = 30 * 1000;
-const DEFAULT_CALLBACK_RETRY_DELAYS_MS = [0, 2_000, 5_000, 15_000, 30_000] as const;
 const CLAIM_REQUEST_TIMEOUT_MS = 30 * 1000;
 const DEFAULT_CONCURRENCY = 1;
-
-const nonEmpty = (value: string | undefined): string | undefined => {
-  const trimmed = value?.trim();
-  return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
-};
-
-const isEnabled = (value: string | boolean | undefined): boolean =>
-  value === true ||
-  (typeof value === 'string' && ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase()));
+const DISCOVERY_RETRY_INTERVAL_MS = 1_000;
 
 const RunnerConcurrency = Schema.Union([
   Schema.Int.check(Schema.isGreaterThan(0)),
@@ -67,11 +42,14 @@ const resolveConcurrency = (option: number | undefined, env: string | undefined)
 
 type MaintenanceStatus = {
   readonly draining: boolean;
+  readonly upgradeable: boolean;
   readonly drained: boolean;
   readonly activeJobs: number;
+  readonly pendingHandoffs: number;
   readonly claimInFlight: boolean;
   readonly claimPollingHalted: boolean;
   readonly cleanupBlockedJobs: number;
+  readonly discoveryBlocked: boolean;
 };
 
 export interface RunnerOptions {
@@ -79,7 +57,7 @@ export interface RunnerOptions {
   readonly authToken?: string;
   readonly modelConfig?: string;
   readonly evidenceRoot?: string;
-  readonly process?: RunnerProcess;
+  readonly process?: import('./sandbox-runtime.js').RunnerProcess;
   readonly log?: OperationalLog;
   readonly callbackUrl?: string;
   readonly callbackToken?: string;
@@ -101,6 +79,12 @@ export interface RunnerOptions {
   /** Programmatic test tuning for the non-claiming capacity probe. */
   readonly claimProbeIntervalMs?: number;
   readonly concurrency?: number;
+  /**
+   * Local job hosting port. The production entry supplies detached per-job
+   * workers; the default keeps jobs in this process for the narrow behavior
+   * test harness and for a single-process test Runner.
+   */
+  readonly jobHost?: JobHost;
 }
 
 const authorized = (request: Request, token: string | undefined) => {
@@ -124,6 +108,21 @@ const readJson = async (request: Request) => {
   }
 };
 
+const handleFromRecord = (record: HostedJobRecord): JobHandle =>
+  createJobHandle({
+    id: record.jobId,
+    runId: record.runId,
+    attempt: record.attempt,
+    repositoryName: record.repositoryName,
+    pullRequestNumber: record.pullRequestNumber,
+    baseSha: record.baseSha,
+    headSha: record.headSha,
+    admissionKey: record.jobId,
+    claimDeadlineAt: record.claimDeadlineAt,
+    state: { ...record.state },
+    abortRequested: false,
+  });
+
 export const createRunner = (options: RunnerOptions = {}) => {
   const legacySettingsFile = process.env.RUNNER_SETTINGS_FILE?.trim();
   if (legacySettingsFile !== undefined && legacySettingsFile.length > 0) {
@@ -136,104 +135,19 @@ export const createRunner = (options: RunnerOptions = {}) => {
     process.env.RUNNER_CONCURRENCY,
   );
   let effectiveConcurrency = startupConcurrency;
-  if (nonEmpty(process.env.MODEL_SECRET_COMMAND) !== undefined) {
-    throw new Error(
-      'MODEL_SECRET_COMMAND is no longer supported: direct-provider model credentials were removed. Configure managed inference with REVIEW_MODEL_CONFIG and the callback credentials instead.',
-    );
-  }
-  const relayFlag = nonEmpty(process.env.RUNNER_LLM_RELAY);
-  if (relayFlag !== undefined && !isEnabled(relayFlag)) {
-    throw new Error(
-      `RUNNER_LLM_RELAY=${relayFlag} is no longer supported: managed inference is the only model credential path. Remove RUNNER_LLM_RELAY or set it to 1.`,
-    );
-  }
-  const callbackUrl = nonEmpty(options.callbackUrl ?? process.env.RUNNER_CALLBACK_URL);
-  const callbackToken = nonEmpty(options.callbackToken ?? process.env.RUNNER_CALLBACK_TOKEN);
-  if (callbackUrl === undefined || callbackToken === undefined) {
-    throw new Error('Managed inference requires RUNNER_CALLBACK_URL and RUNNER_CALLBACK_TOKEN');
-  }
-  let controlUrl: URL;
-  try {
-    controlUrl = new URL(callbackUrl);
-  } catch {
-    throw new Error('RUNNER_CALLBACK_URL must be an HTTPS origin');
-  }
-  if (
-    controlUrl.protocol !== 'https:' ||
-    controlUrl.username !== '' ||
-    controlUrl.password !== '' ||
-    controlUrl.search !== '' ||
-    controlUrl.hash !== ''
-  ) {
-    throw new Error(
-      'RUNNER_CALLBACK_URL must be an HTTPS origin without credentials, query or fragment',
-    );
-  }
-  // RUNNER_LLM_RELAY_GENERATION from an existing deployment is intentionally
-  // ignored: grants are revoked by job identity and expire on their own.
-  const relayOrigin = controlUrl.origin;
-  const relayToken = callbackToken;
-  const modelConfig = decodeReviewModelConfig(
-    options.modelConfig ?? process.env.REVIEW_MODEL_CONFIG,
-  );
-  if (modelConfig === undefined) {
-    throw new Error(
-      'Managed inference requires REVIEW_MODEL_CONFIG with baseUrl "https://<INFERENCE_FQDN>/v1" on port 443; direct-provider configuration was removed.',
-    );
-  }
-  if (controlUrl.hostname.toLowerCase() === modelConfig.baseUrl.hostname.toLowerCase()) {
-    throw new Error(
-      'Managed inference requires a dedicated inference hostname distinct from the callback host',
-    );
-  }
-  const configuredGrantVersion = process.env.RUNNER_LLM_GRANT_VERSION?.trim();
-  if (
-    configuredGrantVersion !== undefined &&
-    configuredGrantVersion !== '' &&
-    configuredGrantVersion !== '2'
-  ) {
-    throw new Error('RUNNER_LLM_GRANT_VERSION must be unset or 2; grant v1 is no longer supported');
-  }
-  const relayFetch = options.callbackFetch ?? globalThis.fetch;
-  const llmServiceClient = createRelayLlmServiceClient({
-    origin: relayOrigin,
-    token: relayToken,
-    fetch: relayFetch,
-  });
-  const serviceBaseUrl = modelConfig.baseUrl;
-  const modelResource = `${serviceBaseUrl.hostname}:${serviceBaseUrl.port || MODEL_PORT}`;
-  const grantRevoker = createGrantRevoker({
-    client: llmServiceClient,
-    attempts: GRANT_REVOKE_ATTEMPTS,
-    budgetMs: GRANT_REVOKE_BUDGET_MS,
-  });
-  const log = options.log;
+  const runtime = createRunnerRuntime(options);
+  const {
+    sandboxBackend,
+    evidenceRoot,
+    callbackUrl,
+    callbackToken,
+    postBounded,
+    grantRevoker,
+    llmServiceClient,
+    modelConfig,
+    log,
+  } = runtime;
   const authToken = options.authToken ?? process.env.RUNNER_AUTH_TOKEN;
-  const evidenceRoot =
-    options.evidenceRoot ??
-    process.env.RUNNER_EVIDENCE_ROOT ??
-    join(
-      process.env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state'),
-      'compte-rendu',
-      'reviews',
-    );
-  const executeProcess = options.process ?? runProcess;
-  const hostRun: HostRun = createHostRun(executeProcess);
-  const sandboxBackend =
-    options.sandboxBackend ??
-    createSandboxBackend({ kind: process.env.RUNNER_SANDBOX_RUNTIME }, { hostRun });
-  const callbackFetch = options.callbackFetch ?? globalThis.fetch;
-  const evidenceFetch = options.evidenceFetch ?? callbackFetch;
-  const progressFetch = options.progressFetch ?? globalThis.fetch;
-  const callbackTimeoutMs = options.callbackTimeoutMs ?? CALLBACK_REQUEST_TIMEOUT_MS;
-  const evidenceTimeoutMs = options.evidenceTimeoutMs ?? EVIDENCE_REQUEST_TIMEOUT_MS;
-  const callbackRetryDelaysMs = options.callbackRetryDelaysMs ?? DEFAULT_CALLBACK_RETRY_DELAYS_MS;
-  const evidenceUrl = new URL('/runner-evidence', callbackUrl).toString();
-  const postBounded = createBoundedDelivery({
-    token: callbackToken,
-    fetch: callbackFetch,
-    timeoutMs: callbackTimeoutMs,
-  });
   const claimUrl = options.claimUrl ?? new URL('/runner-claim', callbackUrl).toString();
   const claimFetch = options.claimFetch ?? globalThis.fetch;
   const claimTimeoutMs = options.claimTimeoutMs ?? CLAIM_REQUEST_TIMEOUT_MS;
@@ -241,42 +155,83 @@ export const createRunner = (options: RunnerOptions = {}) => {
   // A full Runner still discovers D1 increases. Keep this gentle so an idle
   // full host does not poll D1 at the claim cadence.
   const claimProbeIntervalMs = options.claimProbeIntervalMs ?? Math.max(claimIntervalMs, 5_000);
-  const readTokenClient: ReadTokenClient = createReadTokenClient({
-    url: new URL('/runner-read-token', callbackUrl).toString(),
-    token: callbackToken,
-    fetch: options.readTokenFetch ?? callbackFetch,
-  });
   const jobRegistry = createJobRegistry();
-  let scheduler: ClaimScheduler;
+  const remoteRecords = new Map<string, HostedJobRecord>();
+  const pendingHandoffs = new Set<string>();
+  const stopDuringHandoff = new Set<string>();
+  let discoveryBlocked = false;
   let closed = false;
-  // Shared by the operator endpoint and automatic post-outage reconciliation.
-  // Retained callback/manifest identity and exact backend absence must both be
-  // confirmed before Core receives a recovery report.
+  let scheduler: ClaimScheduler;
+
+  const jobExecutor = runtime.createExecutor({
+    retire: (handle) => jobRegistry.retireDestroyed(handle),
+    scheduleCleanupRecovery: () => cleanupReconciler.scheduleDeferred(),
+    requestNextJob: () => scheduler.request(),
+  });
+  const inProcessHost: JobHost = {
+    survivesRestart: false,
+    start: async (input, handle) => {
+      void jobExecutor.execute(input, handle);
+      return undefined;
+    },
+    discover: async () => ({ records: [], unresolved: 0 }),
+    probe: async (record) => ({
+      record,
+      reachable: true,
+      processAlive: true,
+      ready: true,
+    }),
+    cancel: async () => 'pending',
+    remove: async () => undefined,
+  };
+  const jobHost = options.jobHost ?? inProcessHost;
+
+  const retireRemote = (job: JobHandle) => {
+    const record = remoteRecords.get(job.id);
+    jobRegistry.retireDestroyed(job);
+    if (record === undefined) return;
+    remoteRecords.delete(job.id);
+    pendingHandoffs.delete(job.id);
+    void jobHost.remove(record).catch(() => undefined);
+  };
+
   const maintenanceStatus = (): MaintenanceStatus => {
     const activeJobs = jobRegistry.activeCount();
     const cleanupBlockedJobs = jobRegistry.cleanupBlockedCount();
     const outage = sandboxBackendHealth(sandboxBackend) === 'outage';
     const claim = scheduler.status();
+    const claimSettled =
+      !claim.claiming &&
+      claim.claimRequestId === undefined &&
+      !claim.claimPollingHalted &&
+      !outage &&
+      !discoveryBlocked;
     return {
       draining: claim.draining,
+      upgradeable:
+        claim.draining &&
+        claimSettled &&
+        pendingHandoffs.size === 0 &&
+        (jobHost.survivesRestart || activeJobs === 0),
       drained:
         claim.draining &&
+        claimSettled &&
+        pendingHandoffs.size === 0 &&
         cleanupReconciler.recovered() === true &&
         activeJobs === 0 &&
-        !claim.claiming &&
-        claim.claimRequestId === undefined &&
-        !claim.claimPollingHalted &&
-        !outage &&
         cleanupBlockedJobs === 0 &&
         cleanupReconciler.recoveringCount() === 0,
       activeJobs,
+      pendingHandoffs: pendingHandoffs.size,
       claimInFlight:
         claim.claiming ||
         (!claim.claimPollingHalted && !outage && claim.claimRequestId !== undefined),
       claimPollingHalted: claim.claimPollingHalted || outage,
       cleanupBlockedJobs,
+      discoveryBlocked,
     };
   };
+
   const cleanupReconciler = createCleanupReconciler({
     backend: sandboxBackend,
     registry: jobRegistry,
@@ -290,33 +245,144 @@ export const createRunner = (options: RunnerOptions = {}) => {
     requestNext: () => scheduler.request(),
     isClosed: () => closed,
     claimIntervalMs,
+    retire: (job) => retireRemote(job),
     onBackendRecovered: () => scheduler?.noteBackendRecovered(),
     onRetry: () => scheduler?.resetClaimGateFailure(),
   });
-  const jobExecutor = createJobExecutor({
-    backend: sandboxBackend,
-    process: executeProcess,
-    evidenceRoot,
-    callbackUrl,
-    callbackToken,
-    callbackFetch,
-    callbackTimeoutMs,
-    callbackRetryDelaysMs,
-    destroyRetryDelaysMs: options.destroyRetryDelaysMs,
-    evidenceUrl,
-    evidenceFetch,
-    evidenceTimeoutMs,
-    progressFetch,
-    grants: grantRevoker,
-    llmServiceClient,
-    readTokenClient,
-    serviceBaseUrl,
-    modelResource,
-    log,
-    retire: (handle) => jobRegistry.retireDestroyed(handle),
-    scheduleCleanupRecovery: cleanupReconciler.scheduleDeferred,
-    requestNextJob: () => scheduler.request(),
-  });
+
+  let schedulerStarted = false;
+  let discoveryRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const startClaims = () => {
+    if (schedulerStarted || closed || discoveryBlocked) return;
+    schedulerStarted = true;
+    cleanupReconciler.start();
+    scheduleRefresh();
+    if (claimUrl !== undefined && claimUrl.length > 0) scheduler.start();
+  };
+
+  const scheduleDiscoveryRetry = () => {
+    if (closed || discoveryRetryTimer !== undefined) return;
+    discoveryRetryTimer = setTimeout(() => {
+      discoveryRetryTimer = undefined;
+      void adoptHostedJobs();
+    }, DISCOVERY_RETRY_INTERVAL_MS);
+    if (typeof discoveryRetryTimer === 'object' && discoveryRetryTimer !== null)
+      discoveryRetryTimer.unref?.();
+  };
+
+  const adoptHostedJobs = async (): Promise<void> => {
+    let discovery;
+    try {
+      discovery = await jobHost.discover();
+    } catch {
+      // Discovery failure is not an empty inventory. Keep claims closed and
+      // retry rather than treating unknown workers as free capacity.
+      discoveryBlocked = true;
+      scheduleDiscoveryRetry();
+      return;
+    }
+    let blocked = discovery.unresolved > 0;
+    for (const record of discovery.records) {
+      if (jobRegistry.get(record.jobId) !== undefined) continue;
+      let probe;
+      try {
+        probe = await jobHost.probe(record);
+      } catch {
+        blocked = true;
+        continue;
+      }
+      const current = probe.record;
+      if (current.phase === 'terminal') {
+        if (current.state.sandbox.cleanup === 'destroyed') {
+          await jobHost.remove(current).catch(() => undefined);
+          continue;
+        }
+        const handle = handleFromRecord(current);
+        handle.cleanupRecoveryPending = true;
+        handle.cleanupRecoveryRetryAt = Date.now();
+        jobRegistry.add(handle);
+        remoteRecords.set(handle.id, current);
+        cleanupReconciler.scheduleDeferred();
+        continue;
+      }
+      // A refused connection is not proof of exit. Only a rechecked dead pid
+      // removes the residual entry; a live but temporarily silent worker keeps
+      // its slot and blocks upgrade readiness.
+      if (!probe.reachable && !probe.processAlive) {
+        await jobHost.remove(current).catch(() => undefined);
+        continue;
+      }
+      const handle = handleFromRecord(current);
+      if (!probe.ready) pendingHandoffs.add(handle.id);
+      jobRegistry.add(handle);
+      remoteRecords.set(handle.id, current);
+    }
+    discoveryBlocked = blocked;
+    if (discoveryBlocked) scheduleDiscoveryRetry();
+    else startClaims();
+  };
+
+  const refreshRemoteJob = async (job: JobHandle): Promise<boolean> => {
+    const record = remoteRecords.get(job.id);
+    if (record === undefined) return true;
+    let probe;
+    try {
+      probe = await jobHost.probe(record);
+    } catch {
+      return true;
+    }
+    const current = probe.record;
+    remoteRecords.set(job.id, current);
+    if (probe.reachable) {
+      Object.assign(job.state, current.state);
+      job.cleanupRecoveryPending = current.cleanupRecoveryPending;
+      if (probe.ready) pendingHandoffs.delete(job.id);
+    }
+    if (current.phase === 'terminal') {
+      Object.assign(job.state, current.state);
+      pendingHandoffs.delete(job.id);
+      if (current.state.sandbox.cleanup === 'destroyed') {
+        retireRemote(job);
+        return false;
+      }
+      job.cleanupRecoveryPending = true;
+      job.cleanupRecoveryRetryAt ??= Date.now();
+      cleanupReconciler.scheduleDeferred();
+      return true;
+    }
+    if (!probe.reachable && !probe.processAlive) {
+      // The worker exited without a terminal record. Do not auto-start the
+      // attempt: Core's claim budget decides when the same PR may run again.
+      pendingHandoffs.delete(job.id);
+      remoteRecords.delete(job.id);
+      jobRegistry.remove(job.id);
+      return false;
+    }
+    return true;
+  };
+
+  const refreshNetworkJobs = async () => {
+    if (closed) return;
+    for (const job of jobRegistry.values()) {
+      if (!remoteRecords.has(job.id)) continue;
+      await refreshRemoteJob(job).catch(() => undefined);
+    }
+  };
+
+  const scheduleRefresh = () => {
+    if (closed) return;
+    refreshTimer = setTimeout(
+      () => {
+        refreshTimer = undefined;
+        void refreshNetworkJobs().finally(scheduleRefresh);
+      },
+      Math.max(250, Math.min(claimIntervalMs, 1_000)),
+    );
+    if (typeof refreshTimer === 'object' && refreshTimer !== null) refreshTimer.unref?.();
+  };
+
   const publicState = (job: JobHandle) => ({ ...job.state });
 
   const admitJob = async (input: JobExecutionInput, claimed: boolean): Promise<Response> => {
@@ -382,7 +448,38 @@ export const createRunner = (options: RunnerOptions = {}) => {
         contradictsSamePullRequest || (stop !== undefined && stop.deadline > Date.now()),
     });
     jobRegistry.add(handle);
-    void jobExecutor.execute(input, handle);
+    pendingHandoffs.add(id);
+    try {
+      const record = await jobHost.start(input, handle);
+      if (record !== undefined) {
+        remoteRecords.set(id, record);
+        Object.assign(handle.state, record.state);
+        handle.cleanupRecoveryPending = record.cleanupRecoveryPending;
+        if (record.phase === 'terminal') {
+          if (record.state.sandbox.cleanup === 'destroyed') {
+            retireRemote(handle);
+          } else {
+            handle.cleanupRecoveryPending = true;
+            handle.cleanupRecoveryRetryAt = Date.now();
+            cleanupReconciler.scheduleDeferred();
+          }
+        }
+      }
+      if (record !== undefined && stopDuringHandoff.delete(id)) {
+        // The claim was cancelled after stdin handoff but before the worker
+        // became ready. Forward now that the socket exists, and let Core keep
+        // polling the 202 until cleanup is confirmed.
+        await jobHost.cancel(record).catch(() => 'unreachable' as const);
+        await refreshRemoteJob(handle);
+      }
+    } catch {
+      pendingHandoffs.delete(id);
+      stopDuringHandoff.delete(id);
+      jobRegistry.remove(id);
+      return jsonResponse(503, { error: 'runner could not start job' });
+    } finally {
+      pendingHandoffs.delete(id);
+    }
     return jsonResponse(202, publicState(handle));
   };
 
@@ -455,8 +552,31 @@ export const createRunner = (options: RunnerOptions = {}) => {
       }
       return jsonResponse(404, { error: 'not found' });
     }
-    if (request.method === 'GET') return jsonResponse(200, publicState(job));
+    if (remoteRecords.has(job.id)) await refreshRemoteJob(job);
+    if (request.method === 'GET') {
+      if (jobRegistry.get(job.id) === undefined) return jsonResponse(404, { error: 'not found' });
+      return jsonResponse(200, publicState(job));
+    }
     if (request.method === 'DELETE') {
+      const record = remoteRecords.get(job.id);
+      if (record !== undefined) {
+        const outcome = await jobHost.cancel(record).catch(() => 'unreachable' as const);
+        await refreshRemoteJob(job);
+        if (
+          outcome === 'confirmed' &&
+          job.state.status === 'aborted' &&
+          job.state.sandbox.cleanup === 'destroyed'
+        )
+          return jsonResponse(200, publicState(job));
+        return jsonResponse(202, { status: 'stop requested' });
+      }
+      if (pendingHandoffs.has(job.id) && jobHost.survivesRestart) {
+        // The worker has received stdin but has not reported ready yet. There
+        // is no socket to call and the local handle is not the executor; record
+        // the stop and answer pending instead of waiting on job.done.
+        stopDuringHandoff.add(job.id);
+        return jsonResponse(202, { status: 'stop requested' });
+      }
       if (job.state.status === 'queued' || job.state.status === 'running') {
         job.abort();
         await job.done;
@@ -466,12 +586,22 @@ export const createRunner = (options: RunnerOptions = {}) => {
     return jsonResponse(404, { error: 'not found' });
   };
 
-  if (claimUrl !== undefined && claimUrl.length > 0) scheduler.start();
-
+  const ready = (async () => {
+    await adoptHostedJobs();
+  })();
   return {
     handle,
+    ready,
     close: async () => {
       closed = true;
+      if (discoveryRetryTimer !== undefined) {
+        clearTimeout(discoveryRetryTimer);
+        discoveryRetryTimer = undefined;
+      }
+      if (refreshTimer !== undefined) {
+        clearTimeout(refreshTimer);
+        refreshTimer = undefined;
+      }
       scheduler.close();
       await cleanupReconciler.close();
     },

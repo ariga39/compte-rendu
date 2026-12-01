@@ -7,7 +7,7 @@ import {
 } from './sandbox-runtime.js';
 import { sandboxResourceIdentity } from './sandbox-resource-name.js';
 import type { GrantRevoker } from './grant-revoker.js';
-import type { JobRegistry } from './job-registry.js';
+import type { JobHandle, JobRegistry } from './job-registry.js';
 import {
   cleanupConfirmedCallbackBody,
   recoverCallback,
@@ -48,6 +48,8 @@ export interface CleanupReconcilerDependencies {
   readonly requestNext: () => void;
   readonly isClosed: () => boolean;
   readonly claimIntervalMs: number;
+  /** Removes a terminal handle after exact destruction is confirmed. */
+  readonly retire?: ((job: JobHandle) => void) | undefined;
   readonly onBackendRecovered?: (() => void) | undefined;
   readonly onRetry?: (() => void) | undefined;
 }
@@ -66,6 +68,7 @@ export const createCleanupReconciler = (deps: CleanupReconcilerDependencies) => 
     requestNext,
     isClosed,
     claimIntervalMs,
+    retire = (job) => jobRegistry.retireDestroyed(job),
     onBackendRecovered = () => undefined,
     onRetry = () => undefined,
   } = deps;
@@ -149,8 +152,7 @@ export const createCleanupReconciler = (deps: CleanupReconcilerDependencies) => 
         const job = jobRegistry.get(input.jobId);
         if (job !== undefined) {
           Object.assign(job.state, { sandbox: { cleanup: 'destroyed' } });
-          if (job.state.status === 'failed' || job.state.status === 'aborted')
-            jobRegistry.retireDestroyed(job);
+          if (job.state.status === 'failed' || job.state.status === 'aborted') retire(job);
         }
         return { accepted: true, status: 202 };
       }
@@ -361,7 +363,7 @@ export const createCleanupReconciler = (deps: CleanupReconcilerDependencies) => 
     });
     return run;
   };
-  void startSandboxRecovery();
+  let started = false;
   let sandboxSweepTimer: ReturnType<typeof setTimeout> | undefined;
   const schedulePeriodicSandboxSweep = () => {
     if (isClosed()) return;
@@ -373,7 +375,6 @@ export const createCleanupReconciler = (deps: CleanupReconcilerDependencies) => 
     if (typeof sandboxSweepTimer === 'object' && sandboxSweepTimer !== null)
       sandboxSweepTimer.unref?.();
   };
-  schedulePeriodicSandboxSweep();
   retrySandboxRecovery = () => {
     if (isClosed() || sandboxRecovered !== false) return;
     onRetry();
@@ -426,6 +427,12 @@ export const createCleanupReconciler = (deps: CleanupReconcilerDependencies) => 
   };
 
   return {
+    start() {
+      if (started || isClosed()) return;
+      started = true;
+      void startSandboxRecovery();
+      schedulePeriodicSandboxSweep();
+    },
     recover: recoverRetainedCleanup,
     reconcileFailed: reconcileFailedCleanups,
     scheduleDeferred: scheduleDeferredCleanupRecovery,
