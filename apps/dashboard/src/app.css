@@ -432,15 +432,6 @@ dialog.cancel-confirm::backdrop {
   margin: 4px 0;
   color: #c6c6c6;
 }
-.architect-advice {
-  max-width: 64rem;
-  margin: 8px 0;
-  padding: 8px 12px;
-  border-left: 2px solid #525252;
-  color: #f4f4f4;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 
 .app-footer {
   display: flex;
