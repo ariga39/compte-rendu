@@ -286,6 +286,7 @@ describe('Architect disposition stage', () => {
       status: 'succeeded',
       result: { decision: 'approve', markdown: primaryMarkdown },
     });
+    expect(outcome.terminal.result?.architect).toBeUndefined();
   });
 
   it('runs no architect stage before the third non-approve round', async () => {
@@ -390,6 +391,25 @@ describe('Architect disposition stage', () => {
     },
   );
 
+  it('carries the validated advice separately while preserving the primary decision', async () => {
+    const outcome = await runScenario({
+      priorNonApproveRounds: 2,
+      decision: 'request_changes',
+      architect: 'append',
+    });
+
+    const result = outcome.terminal.result;
+    expect(result).toMatchObject({
+      decision: 'request_changes',
+      architect: {
+        disposition: 'split-pull-request',
+        adviceLength: architectBody.length,
+      },
+    });
+    expect(result?.markdown.slice(-(architectBody.length + 1), -1)).toBe(architectBody);
+    expect(result?.markdown.endsWith(`${architectBody}\n`)).toBe(true);
+  });
+
   it('publishes advice from a five-minute Architect run while the job has time remaining', async () => {
     const outcome = await runScenario({
       priorNonApproveRounds: 2,
@@ -424,6 +444,7 @@ describe('Architect disposition stage', () => {
       evidence: { status: 'complete' },
     });
     expect(outcome.validatedReview).toBe(primaryMarkdown);
+    expect(outcome.terminal.result?.architect).toBeUndefined();
     expect(outcome.stages).toContainEqual(
       expect.objectContaining({ name: 'architect', status: 'failed', reason: 'timeout' }),
     );
@@ -460,6 +481,7 @@ describe('Architect disposition stage', () => {
       result: { decision: 'request_changes', markdown: primaryMarkdown },
     });
     expect(outcome.validatedReview).toBe(primaryMarkdown);
+    expect(outcome.terminal.result?.architect).toBeUndefined();
     expect(outcome.stages).toContainEqual(
       expect.objectContaining({ name: 'architect', status: 'failed', reason: 'invalid-output' }),
     );
@@ -482,6 +504,7 @@ describe('Architect disposition stage', () => {
       result: { decision: 'request_changes' },
     });
     expect(outcome.validatedReview).toBe(largePrimaryMarkdown);
+    expect(outcome.terminal.result?.architect).toBeUndefined();
     expect(outcome.stages).toContainEqual(
       expect.objectContaining({ name: 'architect', status: 'skipped', reason: 'result-too-large' }),
     );
@@ -509,6 +532,7 @@ describe('Architect disposition stage', () => {
       result: { decision: 'request_changes', markdown: primaryMarkdown },
     });
     expect(outcome.validatedReview).toBe(primaryMarkdown);
+    expect(outcome.terminal.result?.architect).toBeUndefined();
     expect(outcome.stages).toContainEqual(
       expect.objectContaining({ name: 'architect', status: 'skipped', reason: 'deadline' }),
     );

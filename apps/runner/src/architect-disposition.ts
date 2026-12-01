@@ -1,11 +1,13 @@
 import {
+  ARCHITECT_DISPOSITION_LABELS,
+  ARCHITECT_DISPOSITIONS,
   DEFAULT_ARCHITECT_ROUND_THRESHOLD,
   ReviewResult,
+  type ArchitectAdvice,
   type StructuredReviewResult,
 } from '@compte-rendu/contracts';
 import { Option, Schema } from 'effect';
 import type { ExecutionJob, StageRunStatus } from './execution-job.js';
-import { ARCHITECT_DISPOSITION_LABELS, ARCHITECT_DISPOSITIONS } from './review-prompt.js';
 
 export const ARCHITECT_AGENT_ID = 'architect';
 
@@ -27,17 +29,21 @@ const DispositionHeader = /^DISPOSITION: ([a-z-]+)\r?\n\r?\n/;
  * options, a blank line, then the rationale and smallest next step. Anything
  * else is unusable advice, never a partial review.
  */
-export const parseArchitectDisposition = (text: string): string | undefined => {
+export const parseArchitectDisposition = (text: string): ArchitectAdvice | undefined => {
   const header = DispositionHeader.exec(text);
   if (header === null) return undefined;
   const disposition = Option.getOrUndefined(
     Schema.decodeUnknownOption(ArchitectDispositionSchema)(header[1]),
   );
   if (disposition === undefined) return undefined;
-  const body = text.slice(header[0].length).trim();
-  if (body.length === 0) return undefined;
-  return `## Architect disposition\n\n**${ARCHITECT_DISPOSITION_LABELS[disposition]}**\n\n${body}\n`;
+  const advice = text.slice(header[0].length).trim();
+  if (advice.length === 0) return undefined;
+  return { disposition, advice };
 };
+
+/** Renders the published section, including the exact advice bytes. */
+export const formatArchitectAdvice = (input: ArchitectAdvice): string =>
+  `## Architect disposition\n\n**${ARCHITECT_DISPOSITION_LABELS[input.disposition]}**\n\n${input.advice}\n`;
 
 export const markStage = (
   job: ExecutionJob,
@@ -45,6 +51,7 @@ export const markStage = (
   status: StageRunStatus,
   reason?: string,
   result?: string,
+  advice?: ArchitectAdvice,
 ) => {
   const index = job.stageRuns.findIndex((stage) => stage.name === name);
   if (index === -1) return;
@@ -53,6 +60,7 @@ export const markStage = (
     status,
     ...(result === undefined ? {} : { result }),
     ...(reason === undefined ? {} : { reason }),
+    ...(advice === undefined ? {} : { advice }),
   };
 };
 
@@ -66,15 +74,22 @@ export const applyArchitectAdvice = (
   job: ExecutionJob,
   result: StructuredReviewResult,
 ): StructuredReviewResult => {
-  const advice = job.stageRuns.find((stage) => stage.name === ARCHITECT_AGENT_ID)?.result;
+  const stage = job.stageRuns.find((entry) => entry.name === ARCHITECT_AGENT_ID);
+  const advice = stage?.advice;
   if (advice === undefined) return result;
   // The validated primary Markdown keeps its exact bytes; the section is
   // appended after one separator newline.
   const separator = result.markdown.endsWith('\n') ? '\n' : '\n\n';
-  const markdown = `${result.markdown}${separator}${advice}`;
+  const markdown = `${result.markdown}${separator}${formatArchitectAdvice(advice)}`;
   if (!Schema.is(ReviewResult)(markdown)) {
     markStage(job, ARCHITECT_AGENT_ID, 'skipped', 'result-too-large');
     return result;
   }
-  return { ...result, markdown };
+  // The rationale is always the final suffix before one trailing newline, so
+  // Core needs only its length to recover it without repeating the prose.
+  return {
+    ...result,
+    markdown,
+    architect: { disposition: advice.disposition, adviceLength: advice.advice.length },
+  };
 };

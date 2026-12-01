@@ -2,6 +2,7 @@ import {
   GitHubSha,
   REVIEW_ATTEMPT_BUDGET_MS,
   StructuredReviewResult,
+  type ArchitectAdvice,
   type OperationalLog,
   type OperationalLogEvent,
   type PublicTaskFailure,
@@ -127,6 +128,25 @@ const recordPublicationTerminal = (
       })
     : recordOperationalLog(log, { phase: 'publication', outcome: terminal.outcome, runId });
 
+/**
+ * The Architect's rationale is the final suffix before exactly one trailing
+ * newline. Recover it from the already-published Markdown using the small
+ * trusted length in the callback; an unusable range leaves the primary review
+ * untouched and records no attribution.
+ */
+export const recoverArchitectAdvice = (
+  output: StructuredReviewResult,
+): ArchitectAdvice | undefined => {
+  const attribution = output.architect;
+  if (attribution === undefined) return undefined;
+  const { adviceLength, disposition } = attribution;
+  const { markdown } = output;
+  if (adviceLength <= 0 || !markdown.endsWith('\n') || adviceLength + 1 > markdown.length)
+    return undefined;
+  const advice = markdown.slice(markdown.length - adviceLength - 1, markdown.length - 1);
+  return advice.trim().length === 0 ? undefined : { disposition, advice };
+};
+
 export const completeReviewEffect = Effect.fn('completeReview')(function* (
   input: { runId: string; output: unknown; reconcileClaimedAt?: string },
   github: GitHubAdapter,
@@ -135,6 +155,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
 ) {
   let occurredAt = yield* currentIso;
   let decision: ReviewDecision | undefined;
+  let architect: ArchitectAdvice | undefined;
   const completeRun = Effect.fn('completeRun')(function* () {
     const completedAt = yield* currentIso;
     return yield* Effect.tryPromise({
@@ -143,6 +164,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
           runId: input.runId,
           occurredAt: completedAt,
           decision,
+          architect,
         }),
       catch: () => undefined,
     }).pipe(Effect.catch(() => Effect.succeed(false)));
@@ -345,6 +367,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
   }
 
   decision = decodedOutput.decision;
+  architect = recoverArchitectAdvice(decodedOutput);
 
   if (
     github.loadReviewTarget === undefined ||

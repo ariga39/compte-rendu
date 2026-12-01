@@ -35,6 +35,7 @@ function scenario(
   const data: PublicTaskDetail = {
     generatedAt: at(100),
     task,
+    architectAdvice: null,
     milestones: task.executionStartedAt ? [...records] : [],
     processingMilestones: [],
     ...extra,

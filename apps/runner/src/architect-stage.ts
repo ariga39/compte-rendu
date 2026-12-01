@@ -194,7 +194,7 @@ export const runArchitectStage = async (
       markStage(job, ARCHITECT_AGENT_ID, 'failed', unusable);
       return;
     }
-    markStage(job, ARCHITECT_AGENT_ID, 'succeeded', undefined, advice);
+    markStage(job, ARCHITECT_AGENT_ID, 'succeeded', undefined, undefined, advice);
   } catch {
     if (!job.abortRequested) {
       recordStage(job, routeIdentity.reference, 'failed', 'stage-error');

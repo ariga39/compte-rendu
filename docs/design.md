@@ -169,9 +169,9 @@ fail-closed into unrelated speculative controls.
 
 ### Data ownership and privacy
 
-Core/D1 owns product state, ownership, lifecycle timestamps, decision, frozen
-model selection, bounded per-model token summaries, repository disclosure
-metadata and evidence object metadata. Runner owns observations about local
+Core/D1 owns product state, ownership, lifecycle timestamps, decision, optional
+Architect disposition and advice, frozen model selection, bounded per-model token
+summaries, repository disclosure metadata and evidence object metadata. Runner owns observations about local
 execution. The terminal callback carries the validated result and an evidence
 reference; private R2 archives retain named manifest/JSONL/stderr/Markdown/root-
 session diagnostics, and the Runner host retains fuller recovery evidence. D1

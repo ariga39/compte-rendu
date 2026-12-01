@@ -1,3 +1,4 @@
+import { ARCHITECT_DISPOSITION_LABELS } from '@compte-rendu/contracts';
 import type { TimelineStage, TaskState } from './types.ts';
 
 export const STATUS_LABEL: Record<string, string> = {
@@ -21,6 +22,12 @@ export const DECISION_UNKNOWN =
 
 export function decisionLabel(decision: TaskState['decision']): string {
   return decision ? (DECISION_LABEL[decision] ?? '—') : '—';
+}
+
+export function architectDispositionLabel(
+  disposition: TaskState['architectDisposition'],
+): string | null {
+  return disposition ? (ARCHITECT_DISPOSITION_LABELS[disposition] ?? null) : null;
 }
 
 export const STAGE_LABEL: Record<string, string> = {

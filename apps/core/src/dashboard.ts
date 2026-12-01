@@ -126,6 +126,7 @@ export const projectPublicTask = (row: PublicRunRow, now: string): PublicTaskSta
             : null,
     identity,
     decision: row.decision,
+    architectDisposition: row.architectDisposition,
     receivedAt: row.createdAt,
     claimedAt: row.claimedAt,
     terminalAt: row.terminalAt,
@@ -350,9 +351,19 @@ export const getPublicJobDetail = async (
       : Option.getOrNull(
           Schema.decodeUnknownOption(Schema.fromJsonString(ModelUsageSummary))(row.modelUsage),
         );
+  const task = projectPublicTask(row, now);
+  // The fixed disposition is safe without identity; its prose can name or
+  // describe a private repository, so only a currently public identity gets it.
+  const architectAdvice =
+    task.identity.kind === 'public' &&
+    row.architectDisposition !== null &&
+    row.architectAdvice != null
+      ? { disposition: row.architectDisposition, advice: row.architectAdvice }
+      : null;
   return json({
     generatedAt: now,
-    task: projectPublicTask(row, now),
+    task,
+    architectAdvice,
     usage,
     efforts: {
       selection: effortSelection(row.reviewConfiguration),

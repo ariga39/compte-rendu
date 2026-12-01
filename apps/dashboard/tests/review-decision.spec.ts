@@ -1,5 +1,5 @@
-import { publicTask } from './sample-task.ts';
-import { detailData, expect, listAndDetails, ok, test } from './fixtures';
+import { publicIdentity, publicTask } from './sample-task.ts';
+import { detailData, expect, historyPage, listAndDetails, ok, test } from './fixtures';
 
 test('history table shows the exact decision labels and an em dash when unknown', async ({
   page,
@@ -85,6 +85,140 @@ test('an unknown decision shows an em dash in the detail without hiding public i
   await expect(drawer.getByRole('region', { name: 'Models and tokens' })).toContainText(
     'Usage not recorded for this review.',
   );
+});
+
+test('lists keep the primary decision first and add only the Architect disposition', async ({
+  page,
+  harness,
+  base,
+}) => {
+  harness.setHandler(
+    listAndDetails([
+      publicTask('advised', {
+        decision: 'request_changes',
+        architectDisposition: 'split-pull-request',
+      }),
+    ]),
+  );
+  await page.goto(`${base}/history`);
+  await page.waitForSelector('[data-testid="task"]');
+
+  const row = page.locator('[data-testid="task"][data-run-id="advised"]');
+  await expect(row.locator('[data-testid="task-decision"]')).toHaveText('Request changes');
+  await expect(row.locator('[data-testid="task-architect-disposition"]')).toHaveText(
+    'Architect: Split the pull request',
+  );
+  const text = (await row.textContent()) ?? '';
+  expect(text).not.toContain('Smallest next step');
+});
+
+test('the compact list and drawer keep the Architect disposition with its exact advice', async ({
+  page,
+  harness,
+  base,
+}) => {
+  const task = publicTask('advised-detail', {
+    decision: 'request_changes',
+    architectDisposition: 'split-pull-request',
+  });
+  harness.setHandler((url) => {
+    if (url.pathname.startsWith('/api/jobs/')) {
+      return ok({
+        ...detailData(task),
+        architectAdvice: {
+          disposition: 'split-pull-request',
+          advice:
+            'The same root cause keeps resurfacing across rounds.\n\nSmallest next step: split the retry handling into its own pull request.',
+        },
+      });
+    }
+    return ok(historyPage([task]));
+  });
+  await page.goto(`${base}/history`);
+  await page.waitForSelector('[data-testid="task"]');
+
+  await page.click('[data-testid="task-link"][data-run-id="advised-detail"]');
+  const drawer = page.locator('[data-testid="detail-drawer"]');
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator('[data-testid="detail-decision"]')).toHaveText('Request changes');
+  await expect(drawer.locator('[data-testid="detail-architect-disposition"]')).toHaveText(
+    'Architect: Split the pull request',
+  );
+  await expect(drawer.locator('[data-testid="detail-architect-advice"]')).toHaveText(
+    'The same root cause keeps resurfacing across rounds.\n\nSmallest next step: split the retry handling into its own pull request.',
+  );
+  await expect(
+    page.locator(
+      '[data-testid="task"][data-run-id="advised-detail"] [data-testid="task-architect-disposition"]',
+    ),
+  ).toHaveText('Architect: Split the pull request');
+});
+
+test('an anonymous review shows the disposition but no Architect prose', async ({
+  page,
+  harness,
+  base,
+}) => {
+  const task = publicTask('private-advice', {
+    decision: 'comment',
+    architectDisposition: 'continue',
+    identity: { kind: 'anonymous' },
+  });
+  harness.setHandler((url) => {
+    if (url.pathname.startsWith('/api/jobs/')) {
+      return ok({ ...detailData(task), architectAdvice: null });
+    }
+    return ok(historyPage([task]));
+  });
+  await page.goto(`${base}/history`);
+  await page.waitForSelector('[data-testid="task"]');
+
+  const row = page.locator('[data-testid="task"][data-run-id="private-advice"]');
+  await expect(row.locator('[data-testid="task-decision"]')).toHaveText('Comment');
+  await expect(row.locator('[data-testid="task-architect-disposition"]')).toHaveText(
+    'Architect: Continue iterating',
+  );
+  await page.click('[data-testid="task-link"][data-run-id="private-advice"]');
+  const drawer = page.locator('[data-testid="detail-drawer"]');
+  await expect(drawer.locator('[data-testid="detail-architect-disposition"]')).toHaveText(
+    'Architect: Continue iterating',
+  );
+  await expect(drawer.locator('[data-testid="detail-architect-advice"]')).toHaveCount(0);
+  expect((await drawer.textContent()) ?? '').not.toContain('Private repository prose canary');
+});
+
+test('hides Architect prose when client-side public identity expires', async ({
+  page,
+  harness,
+  base,
+}) => {
+  const task = publicTask('expired-advice', {
+    decision: 'comment',
+    architectDisposition: 'continue',
+    identity: publicIdentity({ expiresAt: '2026-10-16T12:00:00.000Z' }),
+  });
+  harness.setHandler((url) => {
+    if (url.pathname.startsWith('/api/jobs/')) {
+      return ok({
+        ...detailData(task),
+        architectAdvice: {
+          disposition: 'continue',
+          advice: 'Expired identity prose canary.',
+        },
+      });
+    }
+    return ok(historyPage([task]));
+  });
+  await page.goto(`${base}/history`);
+  await page.waitForSelector('[data-testid="task"]');
+  await page.click('[data-testid="task-link"][data-run-id="expired-advice"]');
+  const drawer = page.locator('[data-testid="detail-drawer"]');
+  await expect(drawer.getByRole('heading', { name: 'Anonymous review' })).toBeVisible();
+  await expect(drawer.locator('[data-testid="detail-architect-disposition"]')).toHaveText(
+    'Architect: Continue iterating',
+  );
+  await expect(drawer.locator('[data-testid="detail-architect-advice"]')).toHaveCount(0);
+  expect((await drawer.textContent()) ?? '').not.toContain('Expired identity prose canary');
 });
 
 test('an anonymous review still shows its decision without exposing identity', async ({

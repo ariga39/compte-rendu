@@ -131,23 +131,6 @@ export const reviewCorrectionPrompt =
 // reused here rather than restated.
 // ---------------------------------------------------------------------------
 
-export const ARCHITECT_DISPOSITIONS = [
-  'continue',
-  'merge-with-follow-ups',
-  'split-pull-request',
-  'rewrite',
-] as const;
-
-export type ArchitectDisposition = (typeof ARCHITECT_DISPOSITIONS)[number];
-
-/** Short published option names; the rationale is always the architect's own. */
-export const ARCHITECT_DISPOSITION_LABELS: Readonly<Record<ArchitectDisposition, string>> = {
-  continue: 'Continue iterating',
-  'merge-with-follow-ups': 'Merge and track follow-ups',
-  'split-pull-request': 'Split the pull request',
-  rewrite: 'Rewrite or change approach',
-};
-
 export type ArchitectPromptInput = {
   readonly repositoryName: string;
   readonly pullRequestNumber: number;

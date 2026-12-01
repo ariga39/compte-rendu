@@ -179,6 +179,85 @@ describe('public dashboard reads are DB-only', () => {
     });
   });
 
+  it('keeps the primary decision while exposing only the Architect disposition in lists', async () => {
+    const database = new SqliteD1Database();
+    const store = createD1ReviewStateStore(database);
+    const claimed = await store.claimReview({
+      deliveryId: 'architect-run',
+      job: job(),
+      occurredAt: '2026-01-01T00:00:00.000Z',
+    });
+    if (claimed.kind !== 'claimed') throw new Error('not claimed');
+    await verifyMetadata(store, 7, 11, 'public');
+    await store.completeRunPublication({
+      runId: claimed.runId,
+      occurredAt: '2026-01-01T00:01:00.000Z',
+      decision: 'request_changes',
+      architect: {
+        disposition: 'split-pull-request',
+        advice:
+          'The same root cause keeps resurfacing.\n\nSmallest next step: split the retry handling.',
+      },
+    });
+
+    const worker = createCoreWorker(coreEnv(database));
+    const list = await asJson<{
+      tasks: { runId: string; decision: string | null; architectDisposition: string | null }[];
+    }>(await worker.listPublicJobs(new URLSearchParams()));
+    const task = list.tasks.find((entry) => entry.runId === claimed.runId);
+    expect(task).toMatchObject({
+      decision: 'request_changes',
+      architectDisposition: 'split-pull-request',
+    });
+    expect(JSON.stringify(list)).not.toContain('split the retry handling');
+
+    const detail = await asJson<{
+      task: { architectDisposition: string | null };
+      architectAdvice: { disposition: string; advice: string } | null;
+    }>(await worker.getPublicJobDetail(claimed.runId));
+    expect(detail.task.architectDisposition).toBe('split-pull-request');
+    expect(detail.architectAdvice).toEqual({
+      disposition: 'split-pull-request',
+      advice:
+        'The same root cause keeps resurfacing.\n\nSmallest next step: split the retry handling.',
+    });
+    database.close();
+  });
+
+  it('shows the Architect disposition but not its prose on an anonymous run', async () => {
+    const database = new SqliteD1Database();
+    const store = createD1ReviewStateStore(database);
+    const claimed = await store.claimReview({
+      deliveryId: 'architect-private-run',
+      job: job({ repositoryVisibility: 'private' }),
+      occurredAt: '2026-01-01T00:00:00.000Z',
+    });
+    if (claimed.kind !== 'claimed') throw new Error('not claimed');
+    await store.completeRunPublication({
+      runId: claimed.runId,
+      occurredAt: '2026-01-01T00:01:00.000Z',
+      decision: 'comment',
+      architect: {
+        disposition: 'merge-with-follow-ups',
+        advice: 'Private repository prose canary.',
+      },
+    });
+
+    const worker = createCoreWorker(coreEnv(database));
+    const detail = await asJson<{
+      task: { decision: string | null; architectDisposition: string | null; identity: unknown };
+      architectAdvice: unknown;
+    }>(await worker.getPublicJobDetail(claimed.runId));
+    expect(detail.task).toMatchObject({
+      decision: 'comment',
+      architectDisposition: 'merge-with-follow-ups',
+      identity: { kind: 'anonymous' },
+    });
+    expect(detail.architectAdvice).toBeNull();
+    expect(JSON.stringify(detail)).not.toContain('Private repository prose canary');
+    database.close();
+  });
+
   it('shows public repository identity and hides a known-private run as anonymous', async () => {
     const database = new SqliteD1Database();
     const store = createD1ReviewStateStore(database);

@@ -10,6 +10,7 @@
   } from 'carbon-components-svelte';
   import {
     absoluteTime,
+    architectDispositionLabel,
     decisionLabel,
     relativeTime,
     statusDetail,
@@ -129,6 +130,11 @@
             >
               {decisionLabel(task.decision)}
             </span>
+            {#if architectDispositionLabel(task.architectDisposition)}
+              <p class="task-architect" data-testid="task-architect-disposition">
+                Architect: {architectDispositionLabel(task.architectDisposition)}
+              </p>
+            {/if}
           </TableCell>
           {#if !compact}
             <TableCell>

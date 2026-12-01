@@ -55,7 +55,7 @@ Reviews are listed newest first, and filters stay in the page address so a filte
 - **Received** and **Assigned** show when the review entered the queue and when a runner took it. The end time is labelled **Finished**, or **Cancellation requested** while a claimed cancellation still has unconfirmed cleanup; it becomes **Cancelled** once cleanup is confirmed. A queued cancellation with no Runner claim is already **Cancelled**. Cancellation and later cleanup confirmation stay separate recorded events. Assigned means a runner took the review; it is not the start of execution.
 - **Time in queue** and **Total time** are shown when both endpoints were recorded.
 - **Last progress update** is the most recent progress report, when there is one.
-- **Decision** is the review's conclusion: **Approve**, **Request changes**, or **Comment**, explained below.
+- **Decision** is the review's conclusion: **Approve**, **Request changes**, or **Comment**, explained below. A later non-approval round can also show an **Architect** disposition beside it without replacing it.
 - **Status** summarises the review. **Timeline** lists the stages that were recorded, in order: **Fetching code**, **Preparing environment**, **Reviewing**, **Saving run records**, and **Finishing up**, followed by **Result received** and **Publishing** for result processing.
 - **Revision** shows **Source branch** and **Target branch** (the reviewed head branch and its target base branch), then the **Reviewed commit** and **Base commit** SHAs. Branch names are shown only for a confirmed-public review, are captured when the review is admitted, and say **Not recorded** when they were not captured — they are never looked up or guessed later.
 - **Technical details** (collapsed by default) shows the recorded **Sandbox backend** — Docker Sandbox (sbx) or microsandbox, or a retired backend on historical runs — the runner observations — **Runner execution started**, **Result checks started**, and **Cleanup attempt finished** — and the cleanup result. A recorded observation does not guarantee a successful outcome. Missing observations and a backend that was not recorded say **Not recorded**.
@@ -85,6 +85,8 @@ A published review records one decision:
 - **Comment**: feedback without approval or a request to block merging.
 
 The decision is the review's original conclusion at the time it ran, not current merge eligibility. Repository rules and the pull request's own review state decide whether merging is allowed, and a decision can be out of date after a newer revision. A failed review publishes no vote, so its decision shows an em dash. Historical reviews that predate decisions also have no recorded decision and show an em dash; they are never labelled as approvals.
+
+On later non-approval rounds, the review may also include a separate **Architect** disposition: **Continue iterating**, **Merge and track follow-ups**, **Split the pull request**, or **Rewrite or change approach**, with its rationale and smallest next step in the review details. The Architect advises; the review's own decision still determines the GitHub review and remains the primary verdict. A started, failed or skipped Architect stage is not an opinion. Anonymous reviews show the disposition but not its prose.
 
 ## Published, Failed, Superseded and Cancelled
 
