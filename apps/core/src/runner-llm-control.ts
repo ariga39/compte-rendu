@@ -1,7 +1,6 @@
 import { DateTime, Effect, Option, Schema } from 'effect';
 import {
   type EffortJobDetail,
-  type EffortRouteState,
   type FrozenRouteEffort,
   type ModelRouteDescriptor,
   type ModelUsageSummary,
@@ -36,7 +35,6 @@ export interface RelayControl {
       }
     | { kind: 'duplicate' | 'deadline-exceeded' | 'invalid' }
   >;
-  effortStates(): Promise<{ routes: readonly EffortRouteState[] }>;
   effortDetails(input: {
     jobId: string;
     cursor?: string;
@@ -101,12 +99,11 @@ export function handleRunnerLlmControl(
       return new Response(null, { status: 409 });
     // The admission snapshot is authoritative, but a snapshot frozen by an
     // older build may contain entries for routes this job does not call. Send
-    // only granted routes, and never forward an ungranted control. A
-    // generation-only default entry carries no instruction, so omit it;
-    // nonzero generations stay so reset state remains ordered.
+    // only granted explicit controls; legacy generation-only entries carry no
+    // instruction and are dropped.
     const efforts = (configuration.efforts ?? []).filter(
       (effort) =>
-        allowed.has(effort.routeId) && (effort.name !== undefined || effort.generation > 0),
+        allowed.has(effort.routeId) && effort.name !== undefined && effort.controls !== undefined,
     );
     const snapshot =
       efforts.length > 0 ? { routes: [...allowed], efforts } : { routes: [...allowed] };

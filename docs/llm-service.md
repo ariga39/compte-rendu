@@ -128,7 +128,7 @@ describes wire-valid values, not a claim that every model supports every value;
 the selectable menu remains the operator-declared per-route subset. Exactly one
 protocol-native control is allowed per effort. The browser submits route IDs and
 effort names only. Core resolves the trusted controls and freezes
-`{routeId, generation, name, controls}` at admission. The grant sends that frozen
+`{routeId, name, controls}` at admission. The grant sends that frozen
 list to the relay. The relay validates snapshot controls against the granted
 route's protocol only, never against the mutable current menu, so a later
 settings edit does not invalidate an admitted job.
@@ -149,13 +149,11 @@ The relay still records an effort control reported by the upstream SSE, but an
 attempt's `sent` field is unobserved (`null`) for new requests; historical rows
 are not rewritten.
 
-There is no automatic effort fallback. A DeepSeek Chat or Responses rejection is
-an ordinary upstream failure: the relay does not retry, does not rewrite the
-body and does not write shared fallback state. Legacy `route_effort_state` rows
-remain readable for historical settings until the follow-up cleanup; new
-requests never copy that state into their ledger row.
+There is no automatic effort fallback or shared fallback state. A DeepSeek Chat
+or Responses rejection is an ordinary upstream failure: the relay does not
+retry, does not rewrite the body and does not write route-level state. Historical
+per-request fallback values and attempts remain readable.
 
-`effortStates()` still returns any historical route markers for settings.
 `effortDetails({jobId, cursor, route?})` returns at most 20 authorized
 per-request attempt observations with keyset pagination; `route` narrows the
 page to one reviewer route. It also projects the grant's frozen route IDs, so

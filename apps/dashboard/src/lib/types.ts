@@ -13,7 +13,7 @@ export type Overview = PublicOverview;
 export interface EffortSelectionEntry {
   route: string;
   name: string | null;
-  generation: number;
+  generation?: number;
 }
 export interface DetailEfforts {
   selection: EffortSelectionEntry[];

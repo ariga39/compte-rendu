@@ -1,8 +1,4 @@
-import type {
-  EffortRouteState,
-  ReviewConfiguration,
-  RouteEffortOption,
-} from '@compte-rendu/contracts';
+import type { ReviewConfiguration, RouteEffortOption } from '@compte-rendu/contracts';
 import type { PageLoad } from './$types';
 
 export const load: PageLoad = async ({ fetch, depends }) => {
@@ -29,8 +25,6 @@ export const load: PageLoad = async ({ fetch, depends }) => {
     };
     routes: string[];
     efforts?: Record<string, readonly RouteEffortOption[]>;
-    effortStates?: readonly EffortRouteState[];
-    effortStateUnavailable?: boolean;
     effortDrift?: readonly string[];
     catalogRefreshFailed: boolean;
     catalogUnavailable?: boolean;

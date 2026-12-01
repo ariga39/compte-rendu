@@ -50,10 +50,6 @@
           </li>
         {/each}
       </ul>
-      <p class="muted">
-        These are the controls sent and the fallback outcome. The page does not report the
-        upstream’s internal thinking strength.
-      </p>
     {:else if efforts.selection.length > 0}
       <p class="muted">No route has been called yet, so only the configured effort is shown.</p>
     {/if}

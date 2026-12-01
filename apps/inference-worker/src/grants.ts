@@ -165,25 +165,18 @@ const issue = (database: D1DatabaseLike) =>
     const withEffort: FrozenRoute[] = [];
     for (const route of frozen.value) {
       const effort = effortByRoute.get(route.routeId);
-      if (effort === undefined) {
+      if (effort === undefined || effort.name === undefined || effort.controls === undefined) {
         withEffort.push(route);
         continue;
       }
-      // Explicit controls must match the granted protocol. Generation-only
-      // metadata is accepted for any profile and ignored where it has no
-      // meaning, so a legacy Chat snapshot stays usable after a profile change.
-      if (effort.controls !== undefined && effortControlsProfile(effort.controls) !== route.profile)
+      // Explicit controls must match the granted protocol.
+      if (effortControlsProfile(effort.controls) !== route.profile)
         return { kind: 'invalid' as const };
       withEffort.push({
         ...route,
-        effortGeneration: effort.generation,
-        ...(effort.name === undefined || effort.controls === undefined
-          ? {}
-          : { effort: { name: effort.name, controls: effort.controls } }),
+        effort: { name: effort.name, controls: effort.controls },
       });
     }
-    if (effortByRoute.size !== (decoded.value.snapshot.efforts ?? []).length)
-      return { kind: 'invalid' as const };
     for (const routeId of effortByRoute.keys())
       if (!catalog.has(routeId)) return { kind: 'invalid' as const };
 

@@ -25,7 +25,6 @@ const environment = (database: SqliteD1Database) => ({
     issueV2: async () => ({ kind: 'invalid' as const }),
     revoke: async () => ({ kind: 'revoked' as const }),
     usage: async () => null,
-    effortStates: async () => ({ routes: [] }),
     effortDetails: async () => null,
   },
 });

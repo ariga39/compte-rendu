@@ -46,7 +46,7 @@ const DetailEfforts = Schema.Struct({
     Schema.Struct({
       route: ModelRouteId,
       name: Schema.NullOr(EffortName),
-      generation: Schema.Natural,
+      generation: Schema.optionalKey(Schema.Natural),
     }),
   ),
   summary: Schema.NullOr(Schema.Array(EffortRouteSummary)),

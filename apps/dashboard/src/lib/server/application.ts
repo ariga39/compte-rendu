@@ -74,8 +74,7 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
       const path = url.pathname;
       if (path === '/api/session') return Effect.tryPromise(() => sessionViewer(request, env));
       if (path.startsWith('/auth/')) return Effect.tryPromise(() => authRoute(request, env));
-      if (path === '/api/model-settings' || path === '/api/model-settings/effort-reset')
-        return modelSettings(request, env);
+      if (path === '/api/model-settings') return modelSettings(request, env);
       const cancel = /^\/api\/jobs\/([A-Za-z0-9._~-]{1,128})\/cancel$/.exec(path);
       if (cancel) {
         if (request.method !== 'POST') return Effect.succeed(noStore(405));
@@ -208,6 +207,8 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
           return handleGitHubWebhookEffect(request, webhookDependencies(context));
         return Effect.succeed(null);
       }
+      if (path === '/api/model-settings/effort-reset')
+        return Effect.succeed(new Response(null, { status: 404 }));
       if (path.startsWith('/api/')) {
         // Unknown API paths retain the former ingress fallback: a non-POST
         // method is rejected, while a POST is treated as a webhook delivery.

@@ -6,7 +6,6 @@ import {
   type EffortOutcomeKind,
   type EffortRequestDetail,
   type EffortRequestStatus,
-  type EffortRouteState,
   type EffortRouteSummary,
   type ModelUsageSummary,
   type UpstreamUsage,
@@ -70,9 +69,9 @@ export const admitRequest = async (
   grant: AuthenticatedGrant,
   route: FrozenRoute,
 ): Promise<boolean> => {
-  // Historical fallback fields stay in the row shape but new requests never
-  // consume or copy shared route_effort_state. One statement admits the request
-  // and freezes only the selected effort name/generation.
+  // Historical fallback and generation fields stay in the row shape but new
+  // requests never copy route-level state. One statement admits the request and
+  // freezes only the selected effort name.
   const admitted = await database
     .prepare(
       `WITH clock(now) AS (SELECT ${NOW_MS})
@@ -80,11 +79,10 @@ export const admitRequest = async (
         request_id, job_id, route, model, status,
         input_tokens, uncached_input_tokens, cache_read_tokens, cache_write_tokens,
         output_tokens, reasoning_tokens, created_at, finalized_at,
-        effort_name, effort_generation, effort_fallback_at, effort_fallback_reason
+        effort_name, effort_fallback_at, effort_fallback_reason
       )
       SELECT ?, g.job_id, ?, NULL, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, now, NULL,
         json_extract(route.value, '$.effort.name'),
-        json_extract(route.value, '$.effortGeneration'),
         NULL,
         NULL
       FROM grants g, clock, json_each(g.route_mapping) route
@@ -118,8 +116,6 @@ const usageBindings = (usage: UpstreamUsage): readonly unknown[] => {
 };
 
 export interface EffortFinalization {
-  readonly routeId: string;
-  readonly generation: number | null;
   readonly fallback: EffortOutcomeKind | null;
   readonly reason: string | null;
   readonly attempts: readonly EffortAttemptDetail[];
@@ -132,7 +128,6 @@ const attemptBindings = (attempts: readonly EffortAttemptDetail[]): readonly unk
 
 export interface CompletionResult {
   readonly completed: boolean;
-  readonly switched: boolean;
 }
 
 export const finalizeComplete = async (
@@ -140,25 +135,15 @@ export const finalizeComplete = async (
   requestId: string,
   usage: UpstreamUsage,
   effort?: EffortFinalization,
-  grantTokenHash?: string,
 ): Promise<CompletionResult> => {
-  const switched = effort?.fallback === 'switched';
-  const complete = database
+  const result = await database
     .prepare(
       `UPDATE inference_requests
       SET status = 'complete', model = ?, input_tokens = ?, uncached_input_tokens = ?,
         cache_read_tokens = ?, cache_write_tokens = ?, output_tokens = ?,
         reasoning_tokens = ?, finalized_at = ${NOW_MS},
         attempt_one = ?, attempt_two = ?, fallback = ?, fallback_reason = ?
-      WHERE request_id = ? AND status = 'pending'
-        ${
-          switched
-            ? `AND EXISTS (
-          SELECT 1 FROM grants g
-          WHERE g.token_hash = ? AND g.revoked_at IS NULL AND g.expires_at > ${NOW_MS}
-        )`
-            : ''
-        }`,
+      WHERE request_id = ? AND status = 'pending'`,
     )
     .bind(
       ...usageBindings(usage),
@@ -166,39 +151,9 @@ export const finalizeComplete = async (
       effort?.fallback ?? null,
       effort?.reason ?? null,
       requestId,
-      ...(switched && grantTokenHash !== undefined ? [grantTokenHash] : []),
-    );
-  if (!switched || effort.generation === null || effort.routeId.length === 0) {
-    const result = await complete.run();
-    return { completed: result.meta.changes === 1, switched: false };
-  }
-
-  // The shared marker is committed atomically with this request's completion.
-  // A newer generation is never closed by an older in-flight response, and an
-  // already-tripped generation keeps the first observed time.
-  const results = await database.batch([
-    complete,
-    database
-      .prepare(
-        `WITH clock(now) AS (SELECT ${NOW_MS})
-        INSERT INTO route_effort_state (route_id, generation, fallback_at, reason)
-        SELECT ?, ?, clock.now, ?
-        FROM clock
-        WHERE EXISTS (
-          SELECT 1 FROM inference_requests WHERE request_id = ? AND status = 'complete'
-        )
-        ON CONFLICT(route_id) DO UPDATE SET
-          generation = excluded.generation,
-          fallback_at = excluded.fallback_at,
-          reason = excluded.reason
-        WHERE route_effort_state.generation < excluded.generation`,
-      )
-      .bind(effort.routeId, effort.generation, effort.reason ?? '', requestId),
-  ]);
-  return {
-    completed: results[0]?.meta.changes === 1,
-    switched: results[1]?.meta.changes === 1,
-  };
+    )
+    .run();
+  return { completed: result.meta.changes === 1 };
 };
 
 export const savePartial = async (
@@ -510,29 +465,6 @@ export const readEffortDetails = async (
     })),
     nextCursor: rows.length > DETAIL_PAGE_SIZE && last !== undefined ? encodeCursor(last) : null,
   };
-};
-
-export const readRouteEffortStates = async (
-  database: D1DatabaseLike,
-): Promise<readonly EffortRouteState[]> => {
-  const rows = await database
-    .prepare(
-      `SELECT route_id, generation, fallback_at, reason
-      FROM route_effort_state
-      ORDER BY route_id`,
-    )
-    .all<{
-      readonly route_id: string;
-      readonly generation: number;
-      readonly fallback_at: number;
-      readonly reason: string;
-    }>();
-  return rows.results.map((row) => ({
-    routeId: row.route_id,
-    generation: row.generation,
-    fallbackAt: new Date(row.fallback_at).toISOString(),
-    reason: row.reason,
-  }));
 };
 
 export const sweep = async (

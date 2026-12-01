@@ -69,8 +69,6 @@
       ? [...new Set([...reviewers, synthesis].filter((route) => route.length > 0))]
       : reviewers.slice(0, 1),
   );
-  const effortState = (route: string) =>
-    data.settings?.effortStates?.find((state) => state.routeId === route) ?? null;
   const staleEfforts = $derived(
     selectedRoutes.filter((route) => {
       const name = effortChoices[route];
@@ -156,33 +154,6 @@
     } catch { message = 'Could not confirm the change. Reload the saved selection.'; }
     finally { busy = false; }
   }
-  async function resetEffort(route: string) {
-    if (busy || !data.settings) return;
-    busy = true;
-    success = false;
-    message = '';
-    try {
-      const reply = await fetch('/api/model-settings/effort-reset', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ revision: data.settings.configuration.revision, route }),
-      });
-      if (reply.ok) {
-        await invalidate('dashboard:model-settings');
-        success = true;
-        message = 'Configured thinking effort re-enabled for newly queued reviews.';
-      } else if (reply.status === 409) {
-        stale = true;
-        message = 'The configuration changed. Reload before re-enabling this effort.';
-      } else {
-        message = 'Could not re-enable the configured effort. Reload and try again.';
-      }
-    } catch {
-      message = 'Could not confirm the change. Reload the saved selection.';
-    } finally {
-      busy = false;
-    }
-  }
 </script>
 
 <section class="model-settings">
@@ -203,9 +174,6 @@
       <p role="status">Waiting for the first model list refresh.</p>
     {:else if !data.settings.routes.length}
       <p role="status">No models are currently listed.</p>
-    {/if}
-    {#if data.settings.effortStateUnavailable}
-      <p role="status">Current thinking-effort fallback state could not be read.</p>
     {/if}
     <form onsubmit={save}>
       <fieldset disabled={busy}>
@@ -232,19 +200,10 @@
               <p class="muted">Select a reviewer route to configure its thinking effort.</p>
             {/if}
             {#each selectedRoutes as route (route)}
-              {@const state = effortState(route)}
               {@const options = effortOptions(route)}
               {@const chosen = effortChoices[route] ?? ''}
               <div class="effort-row" data-testid={`effort-${route}`}>
                 <strong>{route}</strong>
-                {#if state}
-                  <span class="fallback" data-testid={`effort-fallback-${route}`}>
-                    Fallback · using upstream default
-                  </span>
-                  <span class="muted">
-                    First switched {state.fallbackAt} · {state.reason}
-                  </span>
-                {/if}
                 <label class="effort-select">Thinking effort for {route}
                   <select
                     value={chosen}
@@ -261,18 +220,6 @@
                 </label>
                 {#if options.length === 0}
                   <span class="muted">No configurable efforts for this route.</span>
-                {/if}
-                {#if state}
-                  <button
-                    type="button"
-                    class="bx--btn bx--btn--tertiary bx--btn--sm"
-                    data-testid={`effort-reset-${route}`}
-                    disabled={busy}
-                    onclick={() => resetEffort(route)}
-                  >
-                    Re-enable configured effort
-                  </button>
-                  <span class="muted">Applies only to reviews queued after this reset.</span>
                 {/if}
               </div>
             {/each}
@@ -352,6 +299,5 @@
   .efforts { gap: 1rem; }
   .effort-row { display: grid; gap: 0.5rem; justify-items: start; border-top: 1px solid #393939; padding-top: 0.75rem; width: 100%; }
   .effort-row:first-of-type { border-top: 0; padding-top: 0; }
-  .fallback { color: #ff8389; font-weight: 600; }
   .muted { color: #c6c6c6; font-size: 0.875rem; }
 </style>

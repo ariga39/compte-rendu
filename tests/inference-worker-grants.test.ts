@@ -184,6 +184,67 @@ describe('Inference Worker grant issue', () => {
     }
   });
 
+  it('accepts legacy generation on input without writing it into new grants', async () => {
+    const { database, control } = setup();
+    try {
+      const now = await d1Now(database);
+      const fresh = await control.issueV2({
+        jobId: 'job-effort-fresh',
+        snapshot: {
+          routes: ['deepseek-review'],
+          efforts: [
+            { routeId: 'deepseek-review', name: 'high', controls: { reasoning_effort: 'high' } },
+          ],
+        },
+        latestIssueDeadline: now + 60_000,
+      });
+      expect(fresh).toMatchObject({
+        kind: 'issued',
+        descriptors: [
+          {
+            routeId: 'deepseek-review',
+            upstreamModel: 'deepseek-review-native',
+            effort: { name: 'high', controls: { reasoning_effort: 'high' } },
+          },
+        ],
+      });
+      expect(fresh.kind === 'issued' ? fresh.descriptors[0] : undefined).not.toHaveProperty(
+        'effortGeneration',
+      );
+
+      const legacy = await control.issueV2({
+        jobId: 'job-effort-legacy',
+        snapshot: {
+          routes: ['deepseek-review'],
+          efforts: [
+            {
+              routeId: 'deepseek-review',
+              generation: 7,
+              name: 'high',
+              controls: { reasoning_effort: 'high' },
+            },
+          ],
+        },
+        latestIssueDeadline: now + 60_000,
+      });
+      expect(legacy).toMatchObject({
+        kind: 'issued',
+        descriptors: [
+          {
+            routeId: 'deepseek-review',
+            upstreamModel: 'deepseek-review-native',
+            effort: { name: 'high', controls: { reasoning_effort: 'high' } },
+          },
+        ],
+      });
+      expect(legacy.kind === 'issued' ? legacy.descriptors[0] : undefined).not.toHaveProperty(
+        'effortGeneration',
+      );
+    } finally {
+      database.close();
+    }
+  });
+
   it('returns only route descriptors from freeze-v2 and persists their profile and limit', async () => {
     const { database, control } = setup();
     try {

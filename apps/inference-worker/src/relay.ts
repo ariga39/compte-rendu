@@ -108,8 +108,6 @@ export const relayInference = (options: InferenceRelayOptions): Effect.Effect<Re
     const terminal: Uint8Array[] = [];
 
     const finalization = (): EffortFinalization => ({
-      routeId: route.routeId,
-      generation: route.effortGeneration ?? null,
       fallback: null,
       reason: null,
       attempts: [attempt as EffortAttemptDetail],
@@ -119,21 +117,18 @@ export const relayInference = (options: InferenceRelayOptions): Effect.Effect<Re
       clearTimeout(expiryTimer);
       request.signal.removeEventListener('abort', onRequestAbort);
     };
-    const finishOnce = async (
-      complete: boolean,
-    ): Promise<{ readonly completed: boolean; readonly switched: boolean }> => {
-      if (finalized) return { completed: false, switched: false };
+    const finishOnce = async (complete: boolean): Promise<boolean> => {
+      if (finalized) return false;
       finalized = true;
       usage.complete = complete;
       const effort = finalization();
       try {
-        if (complete)
-          return await finalizeComplete(database, requestId, usage, effort, grant.tokenHash);
+        if (complete) return (await finalizeComplete(database, requestId, usage, effort)).completed;
         await savePartial(database, requestId, usage, effort);
-        return { completed: true, switched: false };
+        return true;
       } catch {
         logWarning('relay.accounting.failed');
-        return { completed: false, switched: false };
+        return false;
       }
     };
     const cancelUpstream = async () => {

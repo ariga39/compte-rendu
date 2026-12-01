@@ -20,7 +20,6 @@ import {
   admitRequest,
   authenticateGrant,
   readEffortDetails,
-  readRouteEffortStates,
   readUsage,
   sweep,
   type AuthenticatedGrant,
@@ -172,10 +171,6 @@ export class InferenceWorker extends WorkerEntrypoint<InferenceWorkerEnv> {
     const decoded = Schema.decodeUnknownOption(UsageInput, { onExcessProperty: 'error' })(input);
     if (Option.isNone(decoded)) return Promise.resolve(null);
     return readUsage(this.env.RELAY_DB, decoded.value.jobId);
-  }
-
-  effortStates(): Promise<{ readonly routes: Awaited<ReturnType<typeof readRouteEffortStates>> }> {
-    return readRouteEffortStates(this.env.RELAY_DB).then((routes) => ({ routes }));
   }
 
   effortDetails(input: {
