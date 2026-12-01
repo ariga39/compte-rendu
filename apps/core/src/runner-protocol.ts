@@ -1,5 +1,6 @@
 import { DateTime, Effect, Option, Schema } from 'effect';
 import {
+  DEFAULT_ARCHITECT_ROUND_THRESHOLD,
   MAX_RUNNER_CALLBACK_BYTES,
   MAX_RUNNER_EVIDENCE_BYTES,
   REVIEW_ATTEMPT_BUDGET_MS,
@@ -781,17 +782,22 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           return yield* Effect.fail(new Error('Claim or GitHub read token timestamp is invalid'));
         }
         // Architect advice is a best-effort supplement to the primary review: a
-        // failed history read must not turn an otherwise valid claim into a
-        // failed run, so it degrades to "no prior rounds".
-        const priorNonApproveRounds = yield* bestEffort(
-          () => stateStore.countPriorNonApproveRounds(claim.runId),
-          0,
+        // failed read must not turn an otherwise valid claim into a failed run.
+        // One D1 read supplies both the published history count and the current
+        // operator threshold.
+        const architectContext = yield* bestEffort(
+          () => stateStore.readArchitectContext(claim.runId),
+          {
+            priorNonApproveRounds: 0,
+            architectRoundThreshold: DEFAULT_ARCHITECT_ROUND_THRESHOLD,
+          },
         );
         const input = {
           ...(claim.job.reviewConfiguration === undefined
             ? {}
             : { reviewConfiguration: claim.job.reviewConfiguration }),
-          priorNonApproveRounds,
+          priorNonApproveRounds: architectContext.priorNonApproveRounds,
+          architectRoundThreshold: architectContext.architectRoundThreshold,
           claimDeadlineAt: claimedAtMillis + REVIEW_ATTEMPT_BUDGET_MS,
           repositoryReadTokenExpiresAt: readTokenExpiresAt,
           id: claim.jobId,

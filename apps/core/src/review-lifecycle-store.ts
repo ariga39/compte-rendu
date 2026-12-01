@@ -1,4 +1,8 @@
-import { ReviewConfiguration, type ReviewDecision } from '@compte-rendu/contracts';
+import {
+  DEFAULT_ARCHITECT_ROUND_THRESHOLD,
+  ReviewConfiguration,
+  type ReviewDecision,
+} from '@compte-rendu/contracts';
 import { Schema } from 'effect';
 import type {
   ActiveRunnerJob,
@@ -340,7 +344,10 @@ export interface ReviewLifecycleStore {
   recordDelivery: (input: ReviewDeliveryRecord) => Promise<void>;
   claimStalledPublications(before: string, now: string, limit: number): Promise<readonly string[]>;
   listPriorReviewRunIds(runId: string): Promise<readonly string[]>;
-  countPriorNonApproveRounds(runId: string): Promise<number>;
+  readArchitectContext(runId: string): Promise<{
+    priorNonApproveRounds: number;
+    architectRoundThreshold: number;
+  }>;
   recordEvidenceUpload(input: {
     runId: string;
     jobId: string;
@@ -415,10 +422,13 @@ export const createReviewLifecycleStore = (
   // that reached `completed` with a recorded decision, counting back only to the
   // most recent `approve`. A round published without a decision, a failed or
   // superseded attempt, and another pull request or repository never count.
-  countPriorNonApproveRounds: async (runId) => {
+  readArchitectContext: async (runId) => {
     const row = await database
       .prepare(
-        `SELECT COUNT(*) AS total FROM review_runs AS previous
+        `SELECT COUNT(*) AS total,
+                (SELECT architect_round_threshold FROM review_configuration WHERE id = 1)
+                  AS architect_round_threshold
+         FROM review_runs AS previous
          JOIN review_runs AS current ON current.run_id = ?
          WHERE previous.installation_id = current.installation_id
            AND previous.repository_id = current.repository_id
@@ -438,8 +448,13 @@ export const createReviewLifecycleStore = (
            ), 0)`,
       )
       .bind(runId)
-      .first<{ total: number | string }>();
-    return Number(row?.total ?? 0);
+      .first<{ total: number | string; architect_round_threshold: number | string | null }>();
+    return {
+      priorNonApproveRounds: Number(row?.total ?? 0),
+      architectRoundThreshold: Number(
+        row?.architect_round_threshold ?? DEFAULT_ARCHITECT_ROUND_THRESHOLD,
+      ),
+    };
   },
   recordDelivery: async ({
     deliveryId,

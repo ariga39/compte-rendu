@@ -1,9 +1,23 @@
-import { ReviewResult, type StructuredReviewResult } from '@compte-rendu/contracts';
+import {
+  DEFAULT_ARCHITECT_ROUND_THRESHOLD,
+  ReviewResult,
+  type StructuredReviewResult,
+} from '@compte-rendu/contracts';
 import { Option, Schema } from 'effect';
 import type { ExecutionJob, StageRunStatus } from './execution-job.js';
 import { ARCHITECT_DISPOSITION_LABELS, ARCHITECT_DISPOSITIONS } from './review-prompt.js';
 
 export const ARCHITECT_AGENT_ID = 'architect';
+
+/**
+ * True when this attempt's non-approve review reaches the operator threshold,
+ * counting the current round. Core decodes the positive integer; a missing
+ * value keeps the historical third-round default.
+ */
+export const architectRoundReached = (
+  priorNonApproveRounds: number,
+  threshold: number | undefined,
+): boolean => priorNonApproveRounds + 1 >= (threshold ?? DEFAULT_ARCHITECT_ROUND_THRESHOLD);
 
 const ArchitectDispositionSchema = Schema.Literals(ARCHITECT_DISPOSITIONS);
 const DispositionHeader = /^DISPOSITION: ([a-z-]+)\r?\n\r?\n/;

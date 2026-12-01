@@ -62,6 +62,7 @@ const runScenario = async (input: {
   /** Job deadline from admission; used to exhaust the architect's budget. */
   readonly deadlineMs?: number;
   readonly architectDurationMs?: number;
+  readonly architectRoundThreshold?: number;
 }) => {
   const decision = input.decision ?? 'request_changes';
   const architect = input.architect ?? 'none';
@@ -222,6 +223,9 @@ const runScenario = async (input: {
     headSha,
     reviewConfiguration,
     priorNonApproveRounds: input.priorNonApproveRounds,
+    ...(input.architectRoundThreshold === undefined
+      ? {}
+      : { architectRoundThreshold: input.architectRoundThreshold }),
     ...(claimDeadlineAt === undefined ? {} : { claimDeadlineAt }),
   };
   runner.enqueue(job);
@@ -293,6 +297,63 @@ describe('Architect disposition stage', () => {
     expect(outcome.terminal).toMatchObject({
       status: 'succeeded',
       result: { decision: 'request_changes', markdown: primaryMarkdown },
+    });
+  });
+
+  it('triggers on the first non-approval when the threshold is one', async () => {
+    const outcome = await runScenario({
+      priorNonApproveRounds: 0,
+      decision: 'request_changes',
+      architect: 'append',
+      architectRoundThreshold: 1,
+    });
+
+    expect(outcome.agentCommands.map((args) => args[args.indexOf('--agent') + 1])).toEqual([
+      'review',
+      'architect',
+    ]);
+    const architectPrompt = outcome.agentCommands
+      .find((args) => args.includes('architect'))
+      ?.at(-1);
+    expect(architectPrompt).toContain('first non-approving review round since the last approval');
+    expect(architectPrompt).not.toContain('Several published review rounds');
+    // The eligible precheck retains the validated primary submission, so the
+    // Architect reads it without exporting the same primary session again.
+    expect(outcome.sessionExports).toEqual([primarySession, architectSession]);
+    expect(outcome.terminal).toMatchObject({
+      status: 'succeeded',
+      result: { decision: 'request_changes' },
+    });
+    expect(outcome.terminal.result?.markdown).toContain('## Architect disposition');
+  });
+
+  it('waits for the configured non-approval round and never triggers on an approval', async () => {
+    const later = await runScenario({
+      priorNonApproveRounds: 2,
+      decision: 'request_changes',
+      architect: 'append',
+      architectRoundThreshold: 4,
+    });
+    expect(later.agentCommands.map((args) => args[args.indexOf('--agent') + 1])).toEqual([
+      'review',
+    ]);
+    expect(later.terminal).toMatchObject({
+      status: 'succeeded',
+      result: { decision: 'request_changes', markdown: primaryMarkdown },
+    });
+
+    const approved = await runScenario({
+      priorNonApproveRounds: 0,
+      decision: 'approve',
+      architectRoundThreshold: 1,
+    });
+    expect(approved.agentCommands.map((args) => args[args.indexOf('--agent') + 1])).toEqual([
+      'review',
+    ]);
+    expect(approved.stages.map((stage) => stage.name)).not.toContain('architect');
+    expect(approved.terminal).toMatchObject({
+      status: 'succeeded',
+      result: { decision: 'approve', markdown: primaryMarkdown },
     });
   });
 

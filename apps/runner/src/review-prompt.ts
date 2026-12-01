@@ -159,8 +159,8 @@ export type ArchitectPromptInput = {
 };
 
 const architectRole =
-  'You are an independent architect for one pull request whose review has not converged. ' +
-  'Several published review rounds have not approved it, so decide whether the work is worth continuing and name the smallest responsible next step. ' +
+  'You are an independent architect consulted about one pull request after its latest review round. ' +
+  'Decide whether the work is worth continuing and name the smallest responsible next step. ' +
   'You are not another reviewer: do not re-review the diff, restate the findings, or propose a new defect list. ' +
   'Judge the direction, the scope and the cost of continuing against the repository and the review history you can inspect.';
 
@@ -188,7 +188,11 @@ export const architectSystemPrompt = (): string =>
 export const architectPrompt = (input: ArchitectPromptInput): string =>
   `Assess ${input.repositoryName} pull request #${input.pullRequestNumber}. ` +
   `The admitted base is ${input.baseSha} and the immutable head is ${input.headSha}; stop if the current head differs. ` +
-  `${input.priorNonApproveRounds} published review rounds since the last approval did not approve this pull request. ` +
+  (input.priorNonApproveRounds === 0
+    ? 'This is the first non-approving review round since the last approval. '
+    : `This round follows ${input.priorNonApproveRounds} earlier published ${
+        input.priorNonApproveRounds === 1 ? 'round' : 'rounds'
+      } since the last approval that did not approve the pull request. `) +
   `The validated review for this round is attached, and also readable at \`${input.review.filePath}\`. ` +
   `Its decision is \`${input.review.decision}\` and it is settled, so you cannot change it. ` +
   'Use it as the authoritative summary of what still stands between this pull request and merge, and the repository and pull request history for how it got here. ' +

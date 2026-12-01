@@ -43,7 +43,12 @@ import {
   reviewPrompt,
   reviewerSystemPrompt,
 } from './review-prompt.js';
-import { ARCHITECT_AGENT_ID, applyArchitectAdvice, markStage } from './architect-disposition.js';
+import {
+  ARCHITECT_AGENT_ID,
+  applyArchitectAdvice,
+  architectRoundReached,
+  markStage,
+} from './architect-disposition.js';
 import { reviewSkills } from './review-skill.js';
 
 const SUBMIT_REMINDER_BUDGET_MS = 2 * 60 * 1000;
@@ -380,7 +385,13 @@ export const runAgentStage = async (
           if (normalCompletion) {
             const review = extractReviewSubmission(value, submissionIdentity).value;
             needsCorrection = review === undefined;
-            if (review !== undefined && (job.input.priorNonApproveRounds ?? 0) >= 2) {
+            if (
+              review !== undefined &&
+              architectRoundReached(
+                job.input.priorNonApproveRounds ?? 0,
+                job.input.architectRoundThreshold,
+              )
+            ) {
               job.primaryReview = review;
             }
           }

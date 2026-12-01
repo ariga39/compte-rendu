@@ -1,5 +1,7 @@
 import { Effect, Option, Schema } from 'effect';
 import {
+  ArchitectRoundThreshold,
+  DEFAULT_ARCHITECT_ROUND_THRESHOLD,
   FrozenRouteEffort,
   ModelRouteId,
   ReviewModelSelection,
@@ -13,6 +15,7 @@ interface ConfigurationRow {
   readonly selection: string | null;
   readonly effort_snapshot?: string | null;
   readonly runner_concurrency?: number | null;
+  readonly architect_round_threshold?: number | null;
 }
 
 interface ConcurrencyRow {
@@ -66,6 +69,8 @@ const ConfigurationInput = Schema.fromJsonString(
     // Omitted preserves the stored override. Explicit null clears it so each
     // Runner returns to its RUNNER_CONCURRENCY startup fallback.
     concurrency: Schema.optional(Schema.NullOr(DesiredRunnerConcurrency)),
+    // Omitted preserves the stored threshold.
+    architectRoundThreshold: Schema.optional(ArchitectRoundThreshold),
   }),
 );
 
@@ -98,6 +103,9 @@ export const readDesiredRunnerConcurrency = async (
 };
 
 const concurrencyOf = (row: ConfigurationRow): number | null => row.runner_concurrency ?? null;
+
+const thresholdOf = (row: ConfigurationRow): number =>
+  row.architect_round_threshold ?? DEFAULT_ARCHITECT_ROUND_THRESHOLD;
 
 const readGenerations = async (database: D1DatabaseLike): Promise<Map<string, number>> => {
   const rows = await database
@@ -145,7 +153,7 @@ const parseSnapshot = (raw: string | null | undefined): readonly FrozenRouteEffo
 const readConfiguration = async (database: D1DatabaseLike) =>
   database
     .prepare(
-      `SELECT revision, selection, effort_snapshot, runner_concurrency
+      `SELECT revision, selection, effort_snapshot, runner_concurrency, architect_round_threshold
        FROM review_configuration WHERE id = 1`,
     )
     .first<ConfigurationRow>();
@@ -180,7 +188,12 @@ export const applyReviewConfiguration = (
       if (row === null) return response({ error: 'configuration unavailable' }, 503);
       const selection = decodeStoredSelection(row.selection);
       if (selection === undefined) return response({ error: 'configuration unavailable' }, 503);
-      return response({ revision: row.revision, selection, concurrency: concurrencyOf(row) });
+      return response({
+        revision: row.revision,
+        selection,
+        concurrency: concurrencyOf(row),
+        architectRoundThreshold: thresholdOf(row),
+      });
     }
     if (request.method !== 'PUT') return response({ error: 'method not allowed' }, 405);
     const body = yield* Effect.tryPromise(() => readBoundedRequestBody(request, 16 * 1024));
@@ -191,7 +204,12 @@ export const applyReviewConfiguration = (
     if (Option.isNone(configuration)) return response({ error: 'invalid configuration' }, 400);
     const selectionInput = configuration.value.selection;
     const concurrency = configuration.value.concurrency;
-    if (selectionInput === undefined && concurrency === undefined)
+    const architectRoundThreshold = configuration.value.architectRoundThreshold;
+    if (
+      selectionInput === undefined &&
+      concurrency === undefined &&
+      architectRoundThreshold === undefined
+    )
       return response({ error: 'invalid configuration' }, 400);
     let snapshot: readonly FrozenRouteEffort[] | null = null;
     if (selectionInput !== undefined && selectionInput !== null) {
@@ -208,9 +226,10 @@ export const applyReviewConfiguration = (
         ? null
         : JSON.stringify(selectionInput);
     const concurrencyProvided = concurrency === undefined ? 0 : 1;
+    const thresholdProvided = architectRoundThreshold === undefined ? 0 : 1;
     // One revision CAS for every combination. Omitted columns are preserved in
-    // place, so a concurrency-only update never re-reads or rewrites the
-    // selection and frozen effort snapshot.
+    // place, so a threshold-only update never re-reads or rewrites the
+    // selection, frozen effort snapshot or concurrency.
     const row = yield* Effect.tryPromise(() =>
       database
         .prepare(
@@ -218,9 +237,10 @@ export const applyReviewConfiguration = (
            SET revision = revision + 1,
                selection = CASE WHEN ? THEN ? ELSE selection END,
                effort_snapshot = CASE WHEN ? THEN ? ELSE effort_snapshot END,
-               runner_concurrency = CASE WHEN ? THEN ? ELSE runner_concurrency END
+               runner_concurrency = CASE WHEN ? THEN ? ELSE runner_concurrency END,
+               architect_round_threshold = CASE WHEN ? THEN ? ELSE architect_round_threshold END
            WHERE id = 1 AND revision = ?
-           RETURNING revision, selection, runner_concurrency`,
+           RETURNING revision, selection, runner_concurrency, architect_round_threshold`,
         )
         .bind(
           selectionProvided,
@@ -229,6 +249,8 @@ export const applyReviewConfiguration = (
           snapshot === null ? null : JSON.stringify(snapshot),
           concurrencyProvided,
           concurrency === undefined ? null : concurrency,
+          thresholdProvided,
+          architectRoundThreshold === undefined ? null : architectRoundThreshold,
           configuration.value.revision,
         )
         .first<ConfigurationRow>(),
@@ -241,6 +263,7 @@ export const applyReviewConfiguration = (
       revision: row.revision,
       selection: storedSelection,
       concurrency: concurrencyOf(row),
+      architectRoundThreshold: thresholdOf(row),
     });
   }).pipe(
     Effect.catch(() => Effect.succeed(response({ error: 'configuration unavailable' }, 503))),

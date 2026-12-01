@@ -106,23 +106,98 @@ const settingsRequest = (method: string, body?: unknown, token = 'operator-token
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 
+it('persists an Architect round threshold with a default and independent saves', async () => {
+  const database = new SqliteD1Database();
+  try {
+    const worker = createCoreWorker(environment(database));
+    const initial = await worker.handleReviewConfiguration(settingsRequest('GET'));
+    expect(initial.status).toBe(200);
+    expect(await initial.json()).toEqual({
+      revision: 0,
+      selection: null,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
+
+    const thresholdOnly = await worker.handleReviewConfiguration(
+      settingsRequest('PUT', { revision: 0, architectRoundThreshold: 1 }),
+    );
+    expect(thresholdOnly.status).toBe(200);
+    expect(await thresholdOnly.json()).toEqual({
+      revision: 1,
+      selection: null,
+      concurrency: null,
+      architectRoundThreshold: 1,
+    });
+
+    for (const invalid of [0, -1, 1.5, '2', null]) {
+      expect(
+        (
+          await worker.handleReviewConfiguration(
+            settingsRequest('PUT', { revision: 1, architectRoundThreshold: invalid }),
+          )
+        ).status,
+      ).toBe(400);
+    }
+
+    const models = await worker.handleReviewConfiguration(
+      settingsRequest('PUT', { revision: 1, selection, concurrency: 2 }),
+    );
+    expect(models.status).toBe(200);
+    expect(await models.json()).toEqual({
+      revision: 2,
+      selection,
+      concurrency: 2,
+      architectRoundThreshold: 1,
+    });
+
+    const preserved = await worker.handleReviewConfiguration(
+      settingsRequest('PUT', { revision: 2, architectRoundThreshold: 4 }),
+    );
+    expect(preserved.status).toBe(200);
+    expect(await preserved.json()).toEqual({
+      revision: 3,
+      selection,
+      concurrency: 2,
+      architectRoundThreshold: 4,
+    });
+  } finally {
+    database.close();
+  }
+});
+
 it('persists operator-selected review models across fresh Core workers', async () => {
   const database = new SqliteD1Database();
   try {
     const worker = createCoreWorker(environment(database));
     const initial = await worker.handleReviewConfiguration(settingsRequest('GET'));
     expect(initial.status).toBe(200);
-    expect(await initial.json()).toEqual({ revision: 0, selection: null, concurrency: null });
+    expect(await initial.json()).toEqual({
+      revision: 0,
+      selection: null,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
     const saved = await worker.handleReviewConfiguration(
       settingsRequest('PUT', { revision: 0, selection }),
     );
     expect(saved.status).toBe(200);
-    expect(await saved.json()).toEqual({ revision: 1, selection, concurrency: null });
+    expect(await saved.json()).toEqual({
+      revision: 1,
+      selection,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
     const restored = await createCoreWorker(environment(database)).handleReviewConfiguration(
       settingsRequest('GET'),
     );
     expect(restored.status).toBe(200);
-    expect(await restored.json()).toEqual({ revision: 1, selection, concurrency: null });
+    expect(await restored.json()).toEqual({
+      revision: 1,
+      selection,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
   } finally {
     database.close();
   }
@@ -155,7 +230,12 @@ it('protects settings through ingress and preserves valid settings on invalid or
     expect((await request('PUT', { revision: 0, selection: null })).status).toBe(409);
     const current = await request('GET');
     expect(current.headers.get('cache-control')).toBe('no-store');
-    expect(await current.json()).toEqual({ revision: 1, selection, concurrency: null });
+    expect(await current.json()).toEqual({
+      revision: 1,
+      selection,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
   } finally {
     database.close();
   }
@@ -173,7 +253,12 @@ it('accepts one reviewer as a persisted review configuration', async () => {
     const restored = await createCoreWorker(environment(database)).handleReviewConfiguration(
       settingsRequest('GET'),
     );
-    expect(await restored.json()).toEqual({ revision: 1, selection: chosen, concurrency: null });
+    expect(await restored.json()).toEqual({
+      revision: 1,
+      selection: chosen,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
   } finally {
     database.close();
   }
@@ -194,7 +279,12 @@ it('persists native provider/model catalog IDs without renaming the selected mod
     const restored = await createCoreWorker(environment(database)).handleReviewConfiguration(
       settingsRequest('GET'),
     );
-    expect(await restored.json()).toEqual({ revision: 1, selection: chosen, concurrency: null });
+    expect(await restored.json()).toEqual({
+      revision: 1,
+      selection: chosen,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
   } finally {
     database.close();
   }
@@ -241,13 +331,23 @@ it('persists desired runner concurrency independently of selection and preserves
   try {
     const worker = createCoreWorker(environment(database));
     const initial = await worker.handleReviewConfiguration(settingsRequest('GET'));
-    expect(await initial.json()).toEqual({ revision: 0, selection: null, concurrency: null });
+    expect(await initial.json()).toEqual({
+      revision: 0,
+      selection: null,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
 
     const targeted = await worker.handleReviewConfiguration(
       settingsRequest('PUT', { revision: 0, selection: null, concurrency: 3 }),
     );
     expect(targeted.status).toBe(200);
-    expect(await targeted.json()).toEqual({ revision: 1, selection: null, concurrency: 3 });
+    expect(await targeted.json()).toEqual({
+      revision: 1,
+      selection: null,
+      concurrency: 3,
+      architectRoundThreshold: 3,
+    });
 
     const selectionUpdate = await worker.handleReviewConfiguration(
       settingsRequest('PUT', { revision: 1, selection }),
@@ -257,20 +357,36 @@ it('persists desired runner concurrency independently of selection and preserves
       revision: 2,
       selection,
       concurrency: 3,
+      architectRoundThreshold: 3,
     });
 
     const restored = await createCoreWorker(environment(database)).handleReviewConfiguration(
       settingsRequest('GET'),
     );
-    expect(await restored.json()).toEqual({ revision: 2, selection, concurrency: 3 });
+    expect(await restored.json()).toEqual({
+      revision: 2,
+      selection,
+      concurrency: 3,
+      architectRoundThreshold: 3,
+    });
 
     const reset = await worker.handleReviewConfiguration(
       settingsRequest('PUT', { revision: 2, selection, concurrency: null }),
     );
     expect(reset.status).toBe(200);
-    expect(await reset.json()).toEqual({ revision: 3, selection, concurrency: null });
+    expect(await reset.json()).toEqual({
+      revision: 3,
+      selection,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
     const after = await worker.handleReviewConfiguration(settingsRequest('GET'));
-    expect(await after.json()).toEqual({ revision: 3, selection, concurrency: null });
+    expect(await after.json()).toEqual({
+      revision: 3,
+      selection,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
   } finally {
     database.close();
   }
@@ -287,7 +403,12 @@ it('rejects invalid desired runner concurrency without advancing the revision', 
       expect(response.status).toBe(400);
     }
     const current = await worker.handleReviewConfiguration(settingsRequest('GET'));
-    expect(await current.json()).toEqual({ revision: 0, selection: null, concurrency: null });
+    expect(await current.json()).toEqual({
+      revision: 0,
+      selection: null,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
   } finally {
     database.close();
   }
@@ -301,7 +422,12 @@ it('accepts a concurrency-only update while the selection stays on the instance 
       settingsRequest('PUT', { revision: 0, selection: null, concurrency: 2 }),
     );
     expect(saved.status).toBe(200);
-    expect(await saved.json()).toEqual({ revision: 1, selection: null, concurrency: 2 });
+    expect(await saved.json()).toEqual({
+      revision: 1,
+      selection: null,
+      concurrency: 2,
+      architectRoundThreshold: 3,
+    });
   } finally {
     database.close();
   }
@@ -330,7 +456,12 @@ it('seeds runner concurrency without rewriting the installed roster or effort sn
     expect(after.selection).toBe(before.selection);
     expect(after.effort_snapshot).toBe(before.effort_snapshot);
     const restored = await worker.handleReviewConfiguration(settingsRequest('GET'));
-    expect(await restored.json()).toEqual({ revision: 1, selection, concurrency: 6 });
+    expect(await restored.json()).toEqual({
+      revision: 1,
+      selection,
+      concurrency: 6,
+      architectRoundThreshold: 3,
+    });
   } finally {
     database.close();
   }
@@ -364,7 +495,12 @@ it('changes only concurrency without relay access or rewriting the frozen effort
       settingsRequest('PUT', { revision: 1, concurrency: 5 }),
     );
     expect(updated.status).toBe(200);
-    expect(await updated.json()).toEqual({ revision: 2, selection, concurrency: 5 });
+    expect(await updated.json()).toEqual({
+      revision: 2,
+      selection,
+      concurrency: 5,
+      architectRoundThreshold: 3,
+    });
     const afterSet = database.database
       .prepare(
         'SELECT selection, effort_snapshot, runner_concurrency FROM review_configuration WHERE id = 1',
@@ -382,7 +518,12 @@ it('changes only concurrency without relay access or rewriting the frozen effort
       settingsRequest('PUT', { revision: 2, concurrency: null }),
     );
     expect(cleared.status).toBe(200);
-    expect(await cleared.json()).toEqual({ revision: 3, selection, concurrency: null });
+    expect(await cleared.json()).toEqual({
+      revision: 3,
+      selection,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
     const afterClear = database.database
       .prepare(
         'SELECT selection, effort_snapshot, runner_concurrency FROM review_configuration WHERE id = 1',

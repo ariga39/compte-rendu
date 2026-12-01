@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { runSandboxStage } from './agent-runner.js';
 import {
   ARCHITECT_AGENT_ID,
+  architectRoundReached,
   markStage,
   parseArchitectDisposition,
 } from './architect-disposition.js';
@@ -91,7 +92,7 @@ export const runArchitectStage = async (
   const priorNonApproveRounds = job.input.priorNonApproveRounds ?? 0;
   if (
     job.abortRequested ||
-    priorNonApproveRounds < 2 ||
+    !architectRoundReached(priorNonApproveRounds, job.input.architectRoundThreshold) ||
     sandbox === undefined ||
     configRoot === undefined ||
     selection === undefined ||
