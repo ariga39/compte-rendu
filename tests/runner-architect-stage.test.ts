@@ -60,6 +60,7 @@ const runScenario = async (input: {
   readonly markdown?: string;
   /** Job deadline from admission; used to exhaust the architect's budget. */
   readonly deadlineMs?: number;
+  readonly architectDurationMs?: number;
 }) => {
   const decision = input.decision ?? 'request_changes';
   const architect = input.architect ?? 'none';
@@ -142,7 +143,11 @@ const runScenario = async (input: {
         if (agent === 'architect') {
           const attachment = args.indexOf('--file');
           if (attachment !== -1) deliveredReview = await readFile(args[attachment + 1]!, 'utf8');
-          if (architect === 'timeout') return { ...ok, exitCode: 1, timedOut: true };
+          if (
+            architect === 'timeout' ||
+            (input.architectDurationMs ?? 0) > (options.timeoutMs ?? Infinity)
+          )
+            return { ...ok, exitCode: 1, timedOut: true };
         }
         if (agent === primaryAgent && claimDeadlineAt !== undefined) {
           // Let the job deadline pass while the primary stage still succeeds.
@@ -305,6 +310,15 @@ describe('Architect disposition stage', () => {
       expect(outcome.revokedGrants).toEqual([outcome.terminal.id]);
     },
   );
+
+  it('publishes advice from a five-minute Architect run while the job has time remaining', async () => {
+    const outcome = await runScenario({
+      priorNonApproveRounds: 2,
+      architect: 'append',
+      architectDurationMs: 5 * 60_000,
+    });
+    expect(outcome.terminal.result?.markdown).toContain(architectBody);
+  });
 
   it('publishes the validated review unchanged when the architect stage fails', async () => {
     const outcome = await runScenario({

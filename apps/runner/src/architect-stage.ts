@@ -17,12 +17,8 @@ import {
   type SessionIdentity,
 } from './opencode-multi-review.js';
 import { architectPrompt } from './review-prompt.js';
-import { currentEpochMillis } from './runner-clock.js';
 import type { JobSandbox, SandboxExecPort } from './sandbox-runtime.js';
 
-// The stage shares the job's total deadline; this is only its own upper bound,
-// and it covers the stage's exports as well as the model run.
-export const ARCHITECT_BUDGET_MS = 4 * 60 * 1000;
 const SESSION_EXPORT_BUDGET_MS = 2 * 60 * 1000;
 const ARCHITECT_REVIEW_FILE = 'architect-review.md';
 
@@ -31,9 +27,8 @@ const exportSession = async (
   sandbox: JobSandbox,
   port: SandboxExecPort,
   sessionId: string,
-  deadlineAt: number,
 ): Promise<unknown> => {
-  const remaining = Math.min(deadlineAt - currentEpochMillis(), remainingExecutionMs(job));
+  const remaining = remainingExecutionMs(job);
   if (remaining <= 0) return undefined;
   const exported = await sandbox.exec(
     ['opencode', 'session', 'export', '--standalone', sessionId],
@@ -117,10 +112,6 @@ export const runArchitectStage = async (
     run: (program, args, processOptions, diagnostic) =>
       input.commands.runTracked(job, program, args, processOptions, diagnostic),
   };
-  // One deadline owns the review export, the model run and the result export,
-  // and never extends the job's own deadline.
-  const stageDeadlineAt = Math.min(job.deadlineAt, currentEpochMillis() + ARCHITECT_BUDGET_MS);
-  const stageRemaining = () => Math.max(0, stageDeadlineAt - currentEpochMillis());
 
   try {
     // The correction precheck already exported this exact session and kept its
@@ -130,13 +121,13 @@ export const runArchitectStage = async (
     // budget left to read it.
     let review = job.primaryReview;
     if (review === undefined) {
-      const exported = await exportSession(job, sandbox, port, primarySessionId, stageDeadlineAt);
+      const exported = await exportSession(job, sandbox, port, primarySessionId);
       if (exported !== undefined && sessionSucceeded(exported, primarySessionId)) {
         review = extractReviewSubmission(exported, identity).value;
       }
     }
     if (review?.decision === 'approve') return;
-    if (stageRemaining() <= 0) {
+    if (remainingExecutionMs(job) <= 0) {
       recordStage(job, routeIdentity.reference, 'skipped', 'deadline');
       return;
     }
@@ -163,7 +154,6 @@ export const runArchitectStage = async (
         priorNonApproveRounds,
         review: { decision: review.decision, filePath: reviewFile },
       }),
-      timeoutMs: stageRemaining(),
     });
     if (stage.process.timedOut) {
       markStage(job, ARCHITECT_AGENT_ID, 'failed', 'timeout');
@@ -182,9 +172,9 @@ export const runArchitectStage = async (
       return;
     }
 
-    const exported = await exportSession(job, sandbox, port, stage.sessionId, stageDeadlineAt);
-    if (stageRemaining() <= 0) {
-      // The run consumed the stage budget; the advice cannot be read back.
+    const exported = await exportSession(job, sandbox, port, stage.sessionId);
+    if (remainingExecutionMs(job) <= 0) {
+      // The run consumed the remaining job budget; the advice cannot be read back.
       markStage(job, ARCHITECT_AGENT_ID, 'failed', 'deadline');
       return;
     }
