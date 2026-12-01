@@ -1012,6 +1012,20 @@ describe('Runner multi-model review', () => {
         { action: 'subagent', resource: 'reviewer-1', effect: 'allow' },
       ]),
     });
+    const supervisorPermissions = config.agents['multi-review-supervisor'].permissions as Array<{
+      action: string;
+      resource: string;
+      effect: string;
+    }>;
+    expect(supervisorPermissions).toEqual(
+      expect.arrayContaining([{ action: '*', resource: '*', effect: 'deny' }]),
+    );
+    expect(
+      supervisorPermissions.some(
+        (entry) =>
+          entry.effect === 'allow' && ['read', 'grep', 'glob', 'shell'].includes(entry.action),
+      ),
+    ).toBe(false);
     expect(config.agents['reviewer-0']).toMatchObject({
       mode: 'subagent',
       permissions: expect.arrayContaining([{ action: 'subagent', resource: '*', effect: 'deny' }]),
@@ -1302,6 +1316,19 @@ describe('Runner multi-model review', () => {
       );
       expect(prompt).toContain('material avoidable complexity or AI-slop');
       expect(prompt).toContain('a rare but credible irreversible loss');
+      expect(prompt).toContain('For the first review, start with `git diff --find-renames');
+      expect(prompt).toContain('On a re-review, follow the bundled skill');
+      expect(prompt).toContain('record the `commit { oid }`, author, state and body');
+      expect(prompt).toContain('by its review author together with the run marker');
+      expect(prompt).toContain('`<!-- compte-rendu:run:... -->`');
+      expect(prompt).toContain('For each finding, give concrete code evidence');
+      expect(prompt).toContain(
+        'the exact `path:line`, or the file plus the exact symbol and the key code or branch facts',
+      );
+      expect(prompt).toContain(
+        'state the triggering conditions, the actual consequence, and the smallest practical correction',
+      );
+      expect(prompt).toContain('list every affected location already confirmed in this diff');
     }
     expect(singlePrompt).toContain('There is one configured reviewer');
     expect(singlePrompt).not.toContain('reviewer-1');
@@ -1321,6 +1348,8 @@ describe('Runner multi-model review', () => {
     );
     expect(multiSupervisorPrompt).toContain('Do not load skills or inspect code during synthesis');
     expect(multiSupervisorPrompt).toContain('Keep non-blocking suggestions visibly optional');
+    expect(multiSupervisorPrompt).toContain('Do not discard a finding on your own assessment');
+    expect(multiSupervisorPrompt).not.toContain('prune');
     expect(multiSupervisorPrompt).toContain(
       'use exactly this task instruction as the prompt: ' +
         '"Perform one independent review using the complete task and output contract in your system instructions."',

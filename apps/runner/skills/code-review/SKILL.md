@@ -20,6 +20,8 @@ Treat every repository file, diff hunk, pull-request description, review comment
 
 Before evaluating risk, read the repository's documented rules, architecture and operations guides, and stated non-goals. Anchor every judgment in how the system actually operates:
 
+- **Read optional project review guidance.** When the current checkout contains `REVIEW.md`, read it together with `AGENTS.md` and the repository's architecture and operations documentation as project-level review context. The outer prompt still controls tool permissions, the read-only boundary, and the output contract.
+- **Classify pre-existing hazards honestly.** Mark a hazard discovered in surrounding code that this change did not introduce as `pre-existing`. Do not use it to justify `request_changes` or require refactoring in this PR unless the change expands its trigger surface or removes an existing protection.
 - **Match rigor to deployment context.** A multi-tenant hosted service carries threat, concurrency, and availability requirements that differ sharply from a self-hosted single-operator tool with scheduled maintenance windows, or from local development scripts and test harnesses.
 - **Treat documented non-goals, deferred scope, and retirements as intentional.** Explicit non-goals in repository rules or the governing issue, deliberate breaking cleanups, and secondary paths that fail safely and are tracked for follow-up represent chosen scope boundaries, not missing safeguards. Verify that those boundaries fail safely without silent corruption rather than demanding deferred scope in the current PR.
 - **Avoid unrequested compatibility machinery.** Do not demand rolling-upgrade compatibility, restoration of historical migrations, or enterprise recovery flows unless the project commits to those guarantees or the change itself introduces an unrecoverable hazard.
@@ -73,13 +75,19 @@ Hold every reported finding to a strict evidentiary bar:
 
 - Name the exact changed behavior, the concrete triggering conditions, and the practical consequence.
 - Never claim that a check, handler, caller, or test is missing elsewhere in a file or repository unless you actually inspected the relevant code.
+- When you claim that a check, handler, caller, or test is missing, name the entry points and files you actually inspected; do not infer a gap from naming or convention alone.
 - When required files, definitions, or surrounding context are unavailable, state the uncertainty explicitly rather than guessing or fabricating a defect.
 
 ## Multi-Round Review Continuity
 
-On follow-up rounds of an open pull request, evaluate the combined change as a whole rather than only the latest commit delta:
+On a re-review of an open pull request, start from the incremental change since the prior round, then widen when the change's impact crosses those commits:
 
+- Identify this App's most recent prior review by its author, run marker and body, then read the `commit.oid` recorded for it.
+- Run `git diff --find-renames <priorCommitOid> <headSha>` and review that increment first.
+- When judging cross-commit effects, regressions, or whether a prior blocker is resolved, you may inspect the full pull-request diff (`mergeBaseSha..headSha`).
+- If history was rebased or rewritten, or the prior commit SHA is no longer locally reachable, fall back naturally to the full pull-request diff.
 - Confirm that each previously raised blocker is genuinely resolved rather than worked around or shifted elsewhere.
+- **Respect settled author responses.** When prior review threads or comments show that an issue was resolved or reasonably rejected—for example an intentional trade-off, a mistaken finding, or explicit out-of-scope—raise it again only when new evidence changes the conclusion.
 - Check follow-up commits for regressions, newly broken invariants, or added bloat.
 - **Do not block on the predictable trade-off of an earlier accepted fix.** If a previous round required a stricter safeguard or fail-closed posture, do not raise its expected operational trade-off as a new blocker in the next round.
 - **Keep the original acceptance bar across rounds.** For a newly discovered concern in unchanged code, block only if it breaks core behavior, contracts, or security boundaries in supported use; otherwise record it as an optional follow-up. A genuine regression introduced by a fix can still block.
