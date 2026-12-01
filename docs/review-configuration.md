@@ -105,11 +105,12 @@ a private client configuration file rather than putting the secret in arguments.
 `GET /api/review-configuration` returns:
 
 ```json
-{ "revision": 0, "selection": null, "concurrency": null }
+{ "revision": 0, "selection": null, "concurrency": null, "architectRoundThreshold": 3 }
 ```
 
 `PUT /api/review-configuration` accepts the revision just read, the whole new
-selection, and an optional desired Runner concurrency:
+selection, an optional desired Runner concurrency, and an optional Architect
+round threshold:
 
 ```json
 {
@@ -118,7 +119,8 @@ selection, and an optional desired Runner concurrency:
     "reviewers": ["review-provider/deepseek-v4.1-flash", "review-provider/glm-5.3-flash"],
     "synthesis": "review-provider/deepseek-v4.1-flash"
   },
-  "concurrency": 3
+  "concurrency": 3,
+  "architectRoundThreshold": 3
 }
 ```
 
@@ -131,6 +133,15 @@ override so every Runner returns to its `RUNNER_CONCURRENCY` startup fallback.
 The value is independent of `selection`, so it can be set while the instance
 default is active. It does not modify a frozen job configuration or an effort
 snapshot.
+
+`architectRoundThreshold` is any positive integer and defaults to `3` for
+existing and new installations. It is the total consecutive `comment` or
+`request_changes` rounds, including the current one, before the optional
+Architect stage runs; `1` asks on the first non-approval. An approval never
+triggers the stage. Omit it to preserve the stored value. A threshold-only save
+does not need the inference relay and never rewrites the selection, frozen
+effort snapshot or Runner concurrency. Runner claims read the current value and
+carry it with the job; an already claimed job keeps the value it received.
 
 A successful write returns 200 with the incremented revision. A stale revision
 returns 409; reload before deciding whether to retry. Invalid data returns 400 and
@@ -180,7 +191,9 @@ not require a GitHub account 2FA status.
 Public pages render independently of GitHub. After the page loads, the header
 reads the viewer and permissions from the private, uncached `/api/session` endpoint.
 The editor at `/settings` lists this instance's inference catalog and uses the same
-revision check and admission snapshots as the operator API.
+revision check and admission snapshots as the operator API. It also edits Runner
+concurrency and the Architect round threshold through the same revision-checked
+save, so a threshold-only change does not resubmit the model selection.
 
 ## Admission snapshots
 

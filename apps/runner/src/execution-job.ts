@@ -23,6 +23,8 @@ export type JobExecutionInput = {
   reviewConfiguration?: RunnerJobInput['reviewConfiguration'];
   /** Published non-approve rounds this pull request already has, from Core. */
   priorNonApproveRounds?: number;
+  /** Operator threshold for the optional Architect stage, from Core. */
+  architectRoundThreshold?: number;
   id: string;
   runId: string;
   attempt: number;

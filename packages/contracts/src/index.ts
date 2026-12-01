@@ -120,6 +120,14 @@ export const ReviewConfiguration = Schema.Struct({
 });
 export type ReviewConfiguration = typeof ReviewConfiguration.Type;
 
+/**
+ * Total consecutive non-approval rounds, including the current one, before the
+ * optional Architect stage runs. Three is the historical default.
+ */
+export const DEFAULT_ARCHITECT_ROUND_THRESHOLD = 3;
+export const ArchitectRoundThreshold = Schema.Int.check(Schema.isGreaterThan(0));
+export type ArchitectRoundThreshold = typeof ArchitectRoundThreshold.Type;
+
 export const GitHubSha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i));
 
 export const MAX_REVIEW_RESULT_BYTES = 8 * 1024 * 1024;
@@ -172,6 +180,8 @@ export const RunnerJobInput = Schema.Struct({
   // `approve`, observed before this attempt. Core owns the count; Runner refuses
   // to infer it from local history.
   priorNonApproveRounds: Schema.optionalKey(Schema.Natural),
+  /** Operator threshold for the optional Architect stage at claim time. */
+  architectRoundThreshold: Schema.optionalKey(ArchitectRoundThreshold),
   id: Schema.NonEmptyString,
   runId: Schema.NonEmptyString,
   attempt: Schema.Int,

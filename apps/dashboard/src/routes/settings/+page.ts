@@ -23,7 +23,10 @@ export const load: PageLoad = async ({ fetch, depends }) => {
     };
   }
   const settings = (await reply.json()) as {
-    configuration: ReviewConfiguration & { concurrency?: number | null };
+    configuration: ReviewConfiguration & {
+      concurrency?: number | null;
+      architectRoundThreshold?: number | null;
+    };
     routes: string[];
     efforts?: Record<string, readonly RouteEffortOption[]>;
     effortStates?: readonly EffortRouteState[];

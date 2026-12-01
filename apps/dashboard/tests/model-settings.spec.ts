@@ -96,6 +96,62 @@ test('clears the desired Runner concurrency back to the startup fallback', async
   });
 });
 
+test('loads and saves the Architect round threshold independently', async ({
+  page,
+  harness,
+  base,
+}) => {
+  harness.setHandler((url, req) => {
+    if (url.pathname !== '/api/model-settings') return { status: 404 };
+    if (req.method === 'PUT') return { status: 200, json: { revision: 3 } };
+    return {
+      status: 200,
+      json: {
+        routes: ['review/a'],
+        configuration: {
+          revision: 2,
+          selection: { reviewers: ['review/a'], synthesis: 'review/a' },
+          concurrency: 2,
+          architectRoundThreshold: 4,
+        },
+      },
+    };
+  });
+  await page.goto(base + '/settings');
+  const threshold = page.getByLabel('Architect round threshold');
+  await expect(threshold).toHaveValue('4');
+  await threshold.fill('1');
+  const saved = page.waitForRequest((request) => request.method() === 'PUT');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  expect((await saved).postDataJSON()).toEqual({
+    revision: 2,
+    architectRoundThreshold: 1,
+  });
+
+  await threshold.fill('0');
+  await expect(page.getByRole('alert')).toContainText('positive whole number');
+  await expect(page.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+});
+
+test('defaults the Architect round threshold to three when an older response omits it', async ({
+  page,
+  harness,
+  base,
+}) => {
+  harness.setHandler(() => ({
+    status: 200,
+    json: {
+      routes: ['review/a'],
+      configuration: {
+        revision: 2,
+        selection: { reviewers: ['review/a'], synthesis: 'review/a' },
+      },
+    },
+  }));
+  await page.goto(base + '/settings');
+  await expect(page.getByLabel('Architect round threshold')).toHaveValue('3');
+});
+
 test('rejects a non-integer desired Runner concurrency', async ({ page, harness, base }) => {
   harness.setHandler(() => ({
     status: 200,

@@ -625,6 +625,7 @@ it('loads and saves concurrency through Settings when the catalog is unavailable
     expect(saved.status).toBe(200);
     expect(await saved.json()).toEqual({
       revision: 2,
+      architectRoundThreshold: 3,
       concurrency: 5,
       selection: {
         reviewers: ['model/a'],

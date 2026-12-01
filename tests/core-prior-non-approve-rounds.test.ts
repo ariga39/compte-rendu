@@ -56,12 +56,21 @@ const reviewHistory = () => {
       request ?? new Request('https://reviews.test/runner-claim', { method: 'POST' }),
     );
     expect(response.status).toBe(200);
-    return (await response.json()) as { priorNonApproveRounds?: number; runId: string };
+    return (await response.json()) as {
+      priorNonApproveRounds?: number;
+      architectRoundThreshold?: number;
+      runId: string;
+    };
   };
   return {
     admit,
     publish,
     claim,
+    configureThreshold: (value: number) =>
+      database
+        .prepare('UPDATE review_configuration SET architect_round_threshold = ? WHERE id = 1')
+        .bind(value)
+        .run(),
     fail: (runId: string) => store.markSchedulingFailed({ runId, occurredAt: occurredAt() }),
     supersede: (runId: string) => store.markRunSuperseded({ runId, occurredAt: occurredAt() }),
     complete: (runId: string) => store.markRunCompleted({ runId, occurredAt: occurredAt() }),
@@ -75,7 +84,24 @@ describe('Prior published review rounds in the Runner claim', () => {
     try {
       const { headSha } = await history.admit();
 
-      await expect(history.claim(headSha)).resolves.toMatchObject({ priorNonApproveRounds: 0 });
+      await expect(history.claim(headSha)).resolves.toMatchObject({
+        priorNonApproveRounds: 0,
+        architectRoundThreshold: 3,
+      });
+    } finally {
+      history.close();
+    }
+  });
+
+  it('carries the configured Architect round threshold into the Runner claim', async () => {
+    const history = reviewHistory();
+    try {
+      await history.configureThreshold(1);
+      const current = await history.admit();
+
+      await expect(history.claim(current.headSha)).resolves.toMatchObject({
+        architectRoundThreshold: 1,
+      });
     } finally {
       history.close();
     }

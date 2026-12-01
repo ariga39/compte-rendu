@@ -74,7 +74,7 @@ Cancellation is durable: refreshing the page, closing the tab, or signing out do
 
 ## Model settings
 
-Public task views stay read-only. Changing models requires signing in with GitHub and an account on this instance's editor allowlist. In **Settings**, an authorized operator chooses the reviewer models used by future reviews. Saving a selection does not change queued or running reviews, edit a past result, or start a review. See [review configuration](https://github.com/ariga39/compte-rendu/blob/main/docs/review-configuration.md) for catalog and admission details.
+Public task views stay read-only. Changing models requires signing in with GitHub and an account on this instance's editor allowlist. In **Settings**, an authorized operator chooses the reviewer models used by future reviews, the desired Runner concurrency, and the Architect round threshold. The threshold is the total consecutive non-approval rounds that trigger optional Architect advice; it defaults to 3, and an approval never triggers it. Saving a selection does not change queued or running reviews, edit a past result, or start a review. See [review configuration](https://github.com/ariga39/compte-rendu/blob/main/docs/review-configuration.md) for catalog and admission details.
 
 ## Review decisions
 

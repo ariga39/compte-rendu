@@ -48,13 +48,16 @@ premises and consequences, and consider smaller, lighter implementations. The
 first Markdown line should be `TLDR:` followed by the conclusion. These are
 prompt instructions only; style or heading differences do not fail a review.
 
-### Architect disposition after three non-approvals
+### Architect disposition at the configured non-approval round
 
 Core counts previously published `comment` and `request_changes` rounds on the
-same PR since its last approval. When two or more precede another non-approval,
-Runner asks a fresh read-only Architect session in the same Sandbox to assess
-whether continuing the work is worthwhile. It uses the synthesis model for a
-multi-reviewer roster and the reviewer model for a single-reviewer roster.
+same PR since its last approval. The default threshold is three total
+consecutive non-approval rounds, including the current one; an operator can set
+any positive integer in Settings, and `1` asks the Architect on the first
+non-approval. An approval never triggers it. When the current round reaches the
+threshold, Runner asks a fresh read-only Architect session in the same Sandbox
+to assess whether continuing the work is worthwhile. It uses the synthesis model
+for a multi-reviewer roster and the reviewer model for a single-reviewer roster.
 
 The Architect recommends continuing iteration, merging with follow-ups,
 splitting the PR, or changing approach, with a reason and the smallest next

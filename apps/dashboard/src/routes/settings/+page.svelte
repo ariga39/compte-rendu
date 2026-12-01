@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invalidate } from '$app/navigation';
+  import { DEFAULT_ARCHITECT_ROUND_THRESHOLD } from '@compte-rendu/contracts';
   import type { PageProps } from './$types';
   let { data }: PageProps = $props();
   let defaults = $derived(data.settings?.configuration.selection == null);
@@ -13,6 +14,8 @@
   let effortChoices = $state<Record<string, string>>({});
   let loadedConcurrency = $state<number | null>(null);
   let concurrencyDraft = $state('');
+  let loadedThreshold = $state(DEFAULT_ARCHITECT_ROUND_THRESHOLD);
+  let thresholdDraft = $state(String(DEFAULT_ARCHITECT_ROUND_THRESHOLD));
   let loadedSelectionSignature = $state('');
   type SelectionLike = {
     reviewers: readonly string[];
@@ -40,6 +43,9 @@
     effortChoices = { ...data.settings?.configuration.selection?.efforts };
     loadedConcurrency = data.settings?.configuration.concurrency ?? null;
     concurrencyDraft = loadedConcurrency === null ? '' : String(loadedConcurrency);
+    loadedThreshold =
+      data.settings?.configuration.architectRoundThreshold ?? DEFAULT_ARCHITECT_ROUND_THRESHOLD;
+    thresholdDraft = String(loadedThreshold);
     loadedSelectionSignature = selectionSignature(
       data.settings?.configuration.selection ?? null,
     );
@@ -52,6 +58,11 @@
       (!Number.isSafeInteger(parsedConcurrency) || parsedConcurrency < 1),
   );
   const concurrencyDirty = $derived(parsedConcurrency !== loadedConcurrency);
+  const parsedThreshold = $derived(Number(thresholdDraft));
+  const thresholdInvalid = $derived(
+    !Number.isSafeInteger(parsedThreshold) || parsedThreshold < 1,
+  );
+  const thresholdDirty = $derived(parsedThreshold !== loadedThreshold);
   const effortOptions = (route: string) => data.settings?.efforts?.[route] ?? [];
   const selectedRoutes = $derived(
     reviewers.length > 1
@@ -94,7 +105,7 @@
   const selectionDirty = $derived(
     selectionSignature(editedSelection) !== loadedSelectionSignature,
   );
-  const concurrencyOnly = $derived(concurrencyDirty && !selectionDirty);
+  const executionOnly = $derived((concurrencyDirty || thresholdDirty) && !selectionDirty);
   const selectionUnavailable = $derived(
     staleEfforts.length > 0 ||
       (!defaults &&
@@ -117,15 +128,16 @@
     success = false;
     message = '';
     try {
-      // A concurrency-only save omits the selection so Core does not re-resolve
-      // effort controls or require the inference relay to be reachable.
-      const sendSelection = !concurrencyDirty || selectionDirty;
+      // A concurrency- or threshold-only save omits the selection so Core does
+      // not re-resolve effort controls or require the inference relay.
+      const sendSelection = !(concurrencyDirty || thresholdDirty) || selectionDirty;
       const reply = await fetch('/api/model-settings', {
         method: 'PUT', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           revision: data.settings.configuration.revision,
           ...(sendSelection ? { selection: nextSelection } : {}),
           ...(concurrencyDirty ? { concurrency: parsedConcurrency } : {}),
+          ...(thresholdDirty ? { architectRoundThreshold: parsedThreshold } : {}),
         }),
       });
       if (reply.ok) {
@@ -184,7 +196,7 @@
   {:else}
     <p>Changes apply to newly admitted reviews.</p>
     {#if data.settings.catalogUnavailable}
-      <p role="status">The model catalog is unavailable. Runner concurrency can still be changed.</p>
+      <p role="status">The model catalog is unavailable. Runner concurrency and the Architect round threshold can still be changed.</p>
     {:else if data.settings.catalogRefreshFailed}
       <p role="status">The model list could not fully refresh. Some choices may be out of date.</p>
     {:else if data.settings.lastAttemptAt === null}
@@ -271,7 +283,7 @@
                 form; saving adopts the current catalog mapping.
               </p>
             {/if}
-            {#if staleEfforts.length > 0 && !concurrencyOnly}
+            {#if staleEfforts.length > 0 && !executionOnly}
               <p role="alert">
                 A saved thinking effort is no longer available. Choose a current effort or
                 return the route to the default before saving.
@@ -294,15 +306,32 @@
           <code>RUNNER_CONCURRENCY</code> startup fallback. Existing reviews keep running when the
           value decreases. Size hosts for the value you set.
         </p>
+        <label class="architect-threshold">Architect round threshold
+          <input
+            type="number"
+            min="1"
+            step="1"
+            value={thresholdDraft}
+            oninput={(event) => (thresholdDraft = event.currentTarget.value)}
+          />
+        </label>
+        <p class="muted">
+          Ask the read-only Architect on this total consecutive non-approval round, counting the
+          current one. The default is 3; 1 asks on the first non-approval. Approvals never trigger
+          it.
+        </p>
         {#if concurrencyInvalid}
           <p role="alert">Enter a positive whole number, or leave it empty.</p>
         {/if}
-        {#if concurrencyOnly && selectionUnavailable}
+        {#if thresholdInvalid}
+          <p role="alert">Enter a positive whole number for the Architect threshold.</p>
+        {/if}
+        {#if executionOnly && selectionUnavailable}
           <p role="status" data-testid="concurrency-only">
-            Only Runner concurrency will be saved; the saved model selection stays unchanged.
+            Your changes to execution settings can be saved with the current model selection.
           </p>
         {/if}
-        <button class="bx--btn bx--btn--primary" disabled={stale || concurrencyInvalid || (!concurrencyOnly && selectionUnavailable)}>Save changes</button>
+        <button class="bx--btn bx--btn--primary" disabled={stale || concurrencyInvalid || thresholdInvalid || (!executionOnly && selectionUnavailable)}>Save changes</button>
       </fieldset>
     </form>
     {#if message}<p role={success ? 'status' : 'alert'}>{message}</p>{/if}
@@ -319,6 +348,7 @@
   label { overflow-wrap: anywhere; }
   select, input[type='number'] { display: block; margin-top: 0.5rem; max-width: 100%; background: #262626; color: #f4f4f4; padding: 0.5rem; font: inherit; }
   .runner-concurrency input { width: 12rem; }
+  .architect-threshold input { width: 12rem; }
   .efforts { gap: 1rem; }
   .effort-row { display: grid; gap: 0.5rem; justify-items: start; border-top: 1px solid #393939; padding-top: 0.75rem; width: 100%; }
   .effort-row:first-of-type { border-top: 0; padding-top: 0; }

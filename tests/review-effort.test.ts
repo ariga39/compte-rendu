@@ -62,7 +62,12 @@ it('resolves operator effort names against the trusted catalog without accepting
       settingsRequest('PUT', { revision: 0, selection }),
     );
     expect(saved.status).toBe(200);
-    expect(await saved.json()).toEqual({ revision: 1, selection, concurrency: null });
+    expect(await saved.json()).toEqual({
+      revision: 1,
+      selection,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
 
     const row = database.database
       .prepare('SELECT effort_snapshot FROM review_configuration WHERE id = 1')
@@ -99,7 +104,12 @@ it('resolves operator effort names against the trusted catalog without accepting
       );
     }
     const restored = await core.handleReviewConfiguration(settingsRequest('GET'));
-    expect(await restored.json()).toEqual({ revision: 1, selection, concurrency: null });
+    expect(await restored.json()).toEqual({
+      revision: 1,
+      selection,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
   } finally {
     database.close();
   }
@@ -124,7 +134,12 @@ it('saves a Responses reviewer effort through the existing settings chain', asyn
       settingsRequest('PUT', { revision: 0, selection }),
     );
     expect(saved.status).toBe(200);
-    expect(await saved.json()).toEqual({ revision: 1, selection, concurrency: null });
+    expect(await saved.json()).toEqual({
+      revision: 1,
+      selection,
+      concurrency: null,
+      architectRoundThreshold: 3,
+    });
     const row = database.database
       .prepare('SELECT effort_snapshot FROM review_configuration WHERE id = 1')
       .get() as { effort_snapshot: string };
