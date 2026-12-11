@@ -92,6 +92,7 @@ const failureMarkerPattern = /<!-- compte-rendu:failure:run:[^>]+ -->/;
 
 const CheckRun = Schema.Struct({
   id: Schema.Int,
+  details_url: Schema.optional(Schema.NullOr(Schema.String)),
   external_id: Schema.optional(Schema.NullOr(Schema.String)),
   output: Schema.optional(
     Schema.NullOr(Schema.Struct({ title: Schema.String, summary: Schema.String })),
@@ -127,16 +128,27 @@ export const createGitHubPublicationAdapter = (
   const dashboardOrigin = canonicalDashboardOrigin(configuredDashboardOrigin);
   if (configuredDashboardOrigin && !dashboardOrigin)
     throw new Error('DASHBOARD_ORIGIN must be an HTTPS origin');
-  const checkLink = (runId: string, output: { title: string; summary: string }) => {
-    if (!dashboardOrigin) return { output };
+  const checkPresentation = (
+    repository: string,
+    pullRequestNumber: number,
+    headSha: string | null,
+    runId: string,
+    output: { title: string; summary: string },
+  ) => {
+    const pr = `${repository}#${pullRequestNumber}`;
+    const target = headSha === null ? pr : `${pr} at \`${headSha.slice(0, 8)}\``;
+    const summary = output.summary.startsWith(`${target}\n\n`)
+      ? output.summary
+      : `${target}\n\n${output.summary}`;
+    if (!dashboardOrigin) return { output: { ...output, summary } };
     const detailsUrl = new URL(`/jobs/${encodeURIComponent(runId)}`, dashboardOrigin).href;
     return {
       details_url: detailsUrl,
       output: {
         ...output,
-        summary: output.summary.includes(detailsUrl)
-          ? output.summary
-          : `${output.summary}\n\n[View review task](${detailsUrl})`,
+        summary: summary.includes(detailsUrl)
+          ? summary
+          : `${summary}\n\n[View review task](${detailsUrl})`,
       },
     };
   };
@@ -309,19 +321,19 @@ export const createGitHubPublicationAdapter = (
   };
 
   const findCheckRun = async ({
-    repositoryId,
+    repository,
     installationId,
     headSha,
     runId,
   }: {
-    repositoryId: number;
+    repository: string;
     installationId: number;
     headSha: string;
     runId: string;
   }) => {
     const value = await requestJson(
       installationId,
-      `/repos/${await repositoryName(repositoryId, installationId)}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(checkName)}&per_page=${pageSize}`,
+      `/repos/${repository}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(checkName)}&per_page=${pageSize}`,
     );
     const checks = await Schema.decodeUnknownPromise(CheckRuns)(value);
     return checks.check_runs.find((check) => check.external_id === runId);
@@ -416,49 +428,45 @@ export const createGitHubPublicationAdapter = (
         throw error;
       }
     },
-    createCheckRun: async ({ repositoryId, installationId, headSha, runId }) => {
-      const lookup = () => findCheckRun({ repositoryId, installationId, headSha, runId });
+    createCheckRun: async ({ repositoryId, installationId, pullRequestNumber, headSha, runId }) => {
+      const repository = await repositoryName(repositoryId, installationId);
+      const lookup = () => findCheckRun({ repository, installationId, headSha, runId });
+      const present = (output: { title: string; summary: string }) =>
+        checkPresentation(repository, pullRequestNumber, headSha, runId, output);
       const recover = async (check: typeof CheckRun.Type) => {
-        if (dashboardOrigin) {
-          await requestJson(
-            installationId,
-            `/repos/${await repositoryName(repositoryId, installationId)}/check-runs/${check.id}`,
-            {
-              method: 'PATCH',
-              body: JSON.stringify(
-                checkLink(
-                  runId,
-                  check.output ?? {
-                    title: 'Review task',
-                    summary: 'View the recorded review status.',
-                  },
-                ),
-              ),
-            },
-          );
+        const presentation = present(
+          check.output ?? {
+            title: 'Review task',
+            summary: 'View the recorded review status.',
+          },
+        );
+        if (
+          presentation.output.summary !== check.output?.summary ||
+          (dashboardOrigin && presentation.details_url !== check.details_url)
+        ) {
+          await requestJson(installationId, `/repos/${repository}/check-runs/${check.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify(presentation),
+          });
         }
         return { id: check.id };
       };
       const existing = await lookup();
       if (existing !== undefined) return recover(existing);
       try {
-        const value = await requestJson(
-          installationId,
-          `/repos/${await repositoryName(repositoryId, installationId)}/check-runs`,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              name: checkName,
-              head_sha: headSha,
-              status: 'queued',
-              external_id: runId,
-              ...checkLink(runId, {
-                title: 'Review queued',
-                summary: 'Waiting for an available review runner.',
-              }),
+        const value = await requestJson(installationId, `/repos/${repository}/check-runs`, {
+          method: 'POST',
+          body: JSON.stringify({
+            name: checkName,
+            head_sha: headSha,
+            status: 'queued',
+            external_id: runId,
+            ...present({
+              title: 'Review queued',
+              summary: 'Waiting for an available review runner.',
             }),
-          },
-        );
+          }),
+        });
         const check = await Schema.decodeUnknownPromise(CheckRun)(value);
         return { id: check.id };
       } catch (error) {
@@ -471,6 +479,8 @@ export const createGitHubPublicationAdapter = (
     updateCheckRun: async ({
       repositoryId,
       installationId,
+      pullRequestNumber,
+      headSha,
       checkRunId,
       runId,
       status,
@@ -531,14 +541,14 @@ export const createGitHubPublicationAdapter = (
                             : 'An operator cancelled this review. If a Sandbox was assigned, wait for cleanup confirmation in the task details before retrying. Use Run review again or comment `/ai-review` on the pull request to start a new review.',
                   },
                 };
-      await requestJson(
-        installationId,
-        `/repos/${await repositoryName(repositoryId, installationId)}/check-runs/${checkRunId}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ ...payload, ...checkLink(runId, payload.output) }),
-        },
-      );
+      const repository = await repositoryName(repositoryId, installationId);
+      await requestJson(installationId, `/repos/${repository}/check-runs/${checkRunId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          ...payload,
+          ...checkPresentation(repository, pullRequestNumber, headSha, runId, payload.output),
+        }),
+      });
     },
     getRepositoryUrl: async ({ repositoryId, installationId }) => {
       const value = await requestJson(installationId, `/repositories/${repositoryId}`);

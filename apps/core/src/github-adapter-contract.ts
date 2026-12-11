@@ -36,12 +36,15 @@ export interface GitHubAdapter {
     body: string;
   }): Promise<unknown>;
   createCheckRun?(input: {
+    pullRequestNumber: number;
     repositoryId: number;
     installationId: number;
     headSha: GitHubShaValue;
     runId: string;
   }): Promise<{ readonly id: number }>;
   updateCheckRun?(input: {
+    pullRequestNumber: number;
+    headSha: GitHubShaValue | null;
     runId: string;
     repositoryId: number;
     installationId: number;

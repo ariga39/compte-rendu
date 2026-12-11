@@ -51,18 +51,21 @@ describe('per-run dashboard Check links', () => {
         repositoryId: 11,
         installationId: 7,
         headSha: '2'.repeat(40),
+        pullRequestNumber: 177,
         runId: 'run-one',
       };
       expect(await github.createCheckRun!(input)).toEqual({ id: 1 });
       expect(checks[0].name).toBe(checkName?.trim() || 'Compte-rendu review');
       expect(checks[0].details_url).toBe('https://dashboard.example/jobs/run-one');
       expect(checks[0].output?.summary).toContain('https://dashboard.example/jobs/run-one');
+      expect(checks[0].output?.summary).toContain('example/repo#177 at `22222222`');
       delete checks[0].details_url;
       Object.assign(checks[0], { output: null });
       expect(await createGitHubPublicationAdapter(options).createCheckRun!(input)).toEqual({
         id: 1,
       });
       expect(checks).toHaveLength(1);
+      expect(checks[0].output?.summary).toContain('example/repo#177 at `22222222`');
       expect(
         await github.findCheckRunForSuite!({
           repositoryId: 11,
@@ -71,11 +74,15 @@ describe('per-run dashboard Check links', () => {
         }),
       ).toEqual({ candidates: [{ id: 1, externalId: 'run-one' }] });
       expect(checks[0].details_url).toBe('https://dashboard.example/jobs/run-one');
-      expect(await github.createCheckRun!({ ...input, runId: 'run-two' })).toEqual({ id: 2 });
+      expect(
+        await github.createCheckRun!({ ...input, pullRequestNumber: 176, runId: 'run-two' }),
+      ).toEqual({ id: 2 });
       for (const status of ['in_progress', 'success', 'failure', 'cancelled'] as const) {
         await github.updateCheckRun!({ ...input, checkRunId: 1, status });
         expect(checks[0].details_url).toBe('https://dashboard.example/jobs/run-one');
         expect(checks[0].output?.summary).toContain('https://dashboard.example/jobs/run-one');
+        expect(checks[0].output?.summary).toContain('example/repo#177 at `22222222`');
+        expect(checks[1].output?.summary).toContain('example/repo#176 at `22222222`');
         expect(checks[1].details_url).toBe('https://dashboard.example/jobs/run-two');
       }
 
@@ -122,6 +129,7 @@ describe('per-run dashboard Check links', () => {
       expect(checks[0].output?.summary).toContain(
         'At the last retry, sandbox cleanup for a review attempt on this pull request had failed',
       );
+      expect(checks[0].output?.summary).toContain('example/repo#177 at `22222222`');
       expect(checks[0].output?.summary).toContain('the retry was declined');
       expect(checks[0].output?.summary).not.toContain('the new review was queued');
       expect(checks[0].output?.summary).not.toContain('needs an operator. Retry after');
@@ -157,6 +165,7 @@ describe('dashboard origin configuration', () => {
       repositoryId: 11,
       installationId: 7,
       headSha: '2'.repeat(40),
+      pullRequestNumber: 177,
       runId: 'run-one',
     });
     expect(checks[0].details_url).toBe('https://dashboard.example/jobs/run-one');
@@ -260,6 +269,8 @@ it('labels a delivered Request changes review as a successful Check with its dec
   });
   await github.updateCheckRun!({
     runId: 'vote',
+    pullRequestNumber: 177,
+    headSha: '2'.repeat(40),
     repositoryId: 11,
     installationId: 7,
     checkRunId: 4,

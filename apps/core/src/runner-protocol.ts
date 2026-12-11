@@ -837,6 +837,8 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
               github.updateCheckRun!({
                 runId: claim.runId,
                 repositoryId: current.repositoryId,
+                pullRequestNumber: current.pullRequestNumber,
+                headSha: current.headSha,
                 installationId: current.installationId,
                 checkRunId: current.checkRunId!,
                 status: 'in_progress',
@@ -856,6 +858,8 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
                 github.updateCheckRun!({
                   runId: claim.runId,
                   repositoryId: latest.repositoryId,
+                  pullRequestNumber: latest.pullRequestNumber,
+                  headSha: latest.headSha,
                   installationId: latest.installationId,
                   checkRunId,
                   status: 'cancelled',

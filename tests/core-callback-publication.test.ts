@@ -801,6 +801,8 @@ describe('Core callbacks and publication', () => {
           runId: claimed.runId,
           repositoryId: 11,
           installationId: 7,
+          pullRequestNumber: eligibleEvent.pullRequestNumber,
+          headSha: eligibleEvent.headSha,
           checkRunId: 321,
           status: 'failure',
         },
@@ -808,6 +810,8 @@ describe('Core callbacks and publication', () => {
           runId: claimed.runId,
           repositoryId: 11,
           installationId: 7,
+          pullRequestNumber: eligibleEvent.pullRequestNumber,
+          headSha: eligibleEvent.headSha,
           checkRunId: 321,
           status: 'failure',
         },
@@ -1072,7 +1076,7 @@ describe('Core callbacks and publication', () => {
   });
 
   it('creates and updates a GitHub Check without duplicating a lost create response', async () => {
-    const remoteChecks: Array<{ id: number; external_id: string }> = [];
+    const remoteChecks: Array<{ id: number; external_id: string; output: unknown }> = [];
     const requests: Array<{ method: string; path: string; body: unknown }> = [];
     const fetcher: typeof fetch = async (input, init) => {
       const inputUrl =
@@ -1088,7 +1092,11 @@ describe('Core callbacks and publication', () => {
       }
       if (url.pathname === '/repos/acme/reviewed/check-runs' && method === 'POST') {
         requests.push({ method, path: url.pathname, body });
-        remoteChecks.push({ id: 321, external_id: 'run-1' });
+        remoteChecks.push({
+          id: 321,
+          external_id: 'run-1',
+          output: (body as { output: unknown }).output,
+        });
         return new Response('{}', { status: 503 });
       }
       if (url.pathname === '/repos/acme/reviewed/check-runs/321' && method === 'PATCH') {
@@ -1104,6 +1112,7 @@ describe('Core callbacks and publication', () => {
     const createInput = {
       repositoryId: 11,
       installationId: 7,
+      pullRequestNumber: 42,
       headSha: eligibleEvent.headSha,
       runId: 'run-1',
     };
@@ -1112,9 +1121,7 @@ describe('Core callbacks and publication', () => {
     await expect(github.createCheckRun?.(createInput)).resolves.toEqual({ id: 321 });
     for (const status of ['in_progress', 'success', 'failure', 'cancelled'] as const) {
       await github.updateCheckRun?.({
-        runId: 'run-1',
-        repositoryId: 11,
-        installationId: 7,
+        ...createInput,
         checkRunId: 321,
         status,
       });
@@ -1131,7 +1138,7 @@ describe('Core callbacks and publication', () => {
           external_id: 'run-1',
           output: {
             title: 'Review queued',
-            summary: 'Waiting for an available review runner.',
+            summary: 'acme/reviewed#42 at `22222222`\n\nWaiting for an available review runner.',
           },
         },
       },
@@ -1140,7 +1147,10 @@ describe('Core callbacks and publication', () => {
         path: '/repos/acme/reviewed/check-runs/321',
         body: {
           status: 'in_progress',
-          output: { title: 'Review in progress', summary: 'The review agent is running.' },
+          output: {
+            title: 'Review in progress',
+            summary: 'acme/reviewed#42 at `22222222`\n\nThe review agent is running.',
+          },
         },
       },
       {
@@ -1149,7 +1159,10 @@ describe('Core callbacks and publication', () => {
         body: {
           status: 'completed',
           conclusion: 'success',
-          output: { title: 'Review completed', summary: 'The Review was published.' },
+          output: {
+            title: 'Review completed',
+            summary: 'acme/reviewed#42 at `22222222`\n\nThe Review was published.',
+          },
         },
       },
       {
@@ -1160,7 +1173,8 @@ describe('Core callbacks and publication', () => {
           conclusion: 'failure',
           output: {
             title: 'Review failed',
-            summary: 'Open the job details for the recorded failure.',
+            summary:
+              'acme/reviewed#42 at `22222222`\n\nOpen the job details for the recorded failure.',
           },
         },
       },
@@ -1172,7 +1186,7 @@ describe('Core callbacks and publication', () => {
           conclusion: 'cancelled',
           output: {
             title: 'Review cancelled',
-            summary: 'This review run is no longer current.',
+            summary: 'acme/reviewed#42 at `22222222`\n\nThis review run is no longer current.',
           },
         },
       },
