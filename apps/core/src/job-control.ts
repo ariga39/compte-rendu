@@ -90,6 +90,8 @@ export function createJobControl(
         checkRunId: cancellation.checkRunId,
         installationId: outcome.installationId,
         repositoryId: outcome.repositoryId,
+        pullRequestNumber: outcome.pullRequestNumber,
+        headSha: outcome.headSha,
         status: 'cancelled',
         cancellationReason: 'manual',
       });

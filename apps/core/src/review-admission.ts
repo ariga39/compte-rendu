@@ -560,6 +560,8 @@ const createReviewEventHandler = (dependencies: AdmissionDependencies) => {
           github.updateCheckRun!({
             runId: externalRunId,
             repositoryId: outcome.repositoryId,
+            pullRequestNumber: outcome.pullRequestNumber,
+            headSha: outcome.headSha,
             installationId: event.installationId,
             checkRunId,
             status: 'cancelled',

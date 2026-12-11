@@ -608,6 +608,8 @@ export const publishTerminalCheck = async (input: {
   await github.updateCheckRun({
     runId,
     repositoryId: outcome.repositoryId,
+    pullRequestNumber: outcome.pullRequestNumber,
+    headSha: outcome.headSha,
     installationId: outcome.installationId,
     checkRunId: outcome.checkRunId,
     status,
@@ -652,6 +654,7 @@ export const setupCheck = Effect.fn('setupCheck')(function* (
       try: () =>
         github.createCheckRun!({
           repositoryId: job.repositoryId,
+          pullRequestNumber: job.pullRequestNumber,
           installationId: job.installationId,
           headSha: job.headSha,
           runId,
@@ -690,6 +693,8 @@ export const setupCheck = Effect.fn('setupCheck')(function* (
               github.updateCheckRun!({
                 runId,
                 repositoryId: outcome.repositoryId,
+                pullRequestNumber: outcome.pullRequestNumber,
+                headSha: outcome.headSha,
                 installationId: outcome.installationId,
                 checkRunId: checkRun.id,
                 status: 'cancelled',
@@ -708,6 +713,8 @@ export const setupCheck = Effect.fn('setupCheck')(function* (
                 github.updateCheckRun!({
                   runId,
                   repositoryId: current.repositoryId,
+                  pullRequestNumber: current.pullRequestNumber,
+                  headSha: current.headSha,
                   installationId: current.installationId,
                   checkRunId: checkRun.id,
                   status,
