@@ -94,12 +94,10 @@ current controls and their limitations.
 The application edge verifies the webhook HMAC, body bounds and installation
 allowlist before delivering a typed normalized event to Core. Automatic review
 accepts non-draft `opened`, `reopened`, `synchronize` and `ready_for_review`
-events when the base repository is private or the head belongs to the same
-repository. Bot authors are excluded unless their stable numeric ID is in
-`ALLOWED_BOT_AUTHOR_IDS`; human events and manual requests do not consult that
-allowlist.
+events from same-repository branches for both Bot and human authors. Private
+repositories also accept human-authored PRs from forks.
 
-Public fork PRs and non-allowlisted Bot PRs require `/ai-review` from a user with
+Public fork PRs and all Bot-authored fork PRs require `/ai-review` from a user with
 current `write`, `maintain` or `admin` permission. Approval binds to the observed
 head SHA; a new head needs new authorization. Duplicate deliveries and already
 active or completed same-revision reviews do not create another review. Unknown

@@ -37,9 +37,6 @@ const WebhookAction = Schema.Struct({ action: Schema.String });
 const InstallationId = Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)));
 const InstallationIds = Schema.Array(InstallationId).pipe(Schema.check(Schema.isMinLength(1)));
 const InstallationIdsConfig = Schema.fromJsonString(InstallationIds);
-const BotAuthorId = Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)));
-const BotAuthorIdsConfig = Schema.fromJsonString(Schema.Array(BotAuthorId));
-
 const PullRequestWebhook = Schema.Struct({
   action: PullRequestAction,
   number: Schema.Int,
@@ -50,7 +47,7 @@ const PullRequestWebhook = Schema.Struct({
   }),
   pull_request: Schema.Struct({
     draft: Schema.Boolean,
-    user: Schema.Struct({ type: Schema.String, id: Schema.optional(Schema.NullOr(Schema.Int)) }),
+    user: Schema.Struct({ type: Schema.String }),
     base: Schema.Struct({
       sha: GitHubSha,
       ref: Schema.optional(Schema.NonEmptyString),
@@ -143,7 +140,6 @@ export interface WebhookIngressDependencies {
   readonly secret: string;
   readonly crypto: Pick<Crypto, 'subtle'>;
   readonly allowedInstallationIds: unknown;
-  readonly allowedBotAuthorIds?: unknown;
   readonly core: WebhookCoreSink;
   readonly log?: OperationalLog;
 }
@@ -151,7 +147,6 @@ export interface WebhookIngressDependencies {
 export interface WebhookIngressEnv {
   readonly WEBHOOK_SECRET: string;
   readonly ALLOWED_INSTALLATION_IDS: string;
-  readonly ALLOWED_BOT_AUTHOR_IDS?: string;
 }
 
 const InvalidWebhookReason = Schema.Literals(['invalid_signature', 'invalid_webhook']);
@@ -323,21 +318,6 @@ const checkInstallation = (
     return false;
   });
 
-const isAllowedBotAuthor = Effect.fn('isAllowedBotAuthor')(function* (
-  authorId: number | null | undefined,
-  dependencies: WebhookIngressDependencies,
-) {
-  return yield* Schema.decodeUnknownEffect(BotAuthorIdsConfig)(
-    dependencies.allowedBotAuthorIds,
-  ).pipe(
-    Effect.orElseSucceed(() => [] as readonly number[]),
-    Effect.map(
-      (allowedBotAuthorIds) =>
-        authorId !== null && authorId !== undefined && allowedBotAuthorIds.includes(authorId),
-    ),
-  );
-});
-
 const processWebhook = (request: Request, dependencies: WebhookIngressDependencies) =>
   Effect.gen(function* () {
     const body = yield* Effect.tryPromise({
@@ -423,7 +403,7 @@ const processWebhook = (request: Request, dependencies: WebhookIngressDependenci
       );
       if (
         payload.pull_request.user.type === 'Bot' &&
-        !(yield* isAllowedBotAuthor(payload.pull_request.user.id, dependencies))
+        payload.pull_request.head.repo.id !== payload.pull_request.base.repo.id
       ) {
         yield* recordOperationalLog(dependencies.log ?? createCloudflareOperationalLog(), {
           phase: 'ingress',

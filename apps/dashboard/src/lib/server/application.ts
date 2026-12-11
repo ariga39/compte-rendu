@@ -44,7 +44,6 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
     secret: env.WEBHOOK_SECRET,
     crypto: globalThis.crypto,
     allowedInstallationIds: env.ALLOWED_INSTALLATION_IDS,
-    allowedBotAuthorIds: env.ALLOWED_BOT_AUTHOR_IDS,
     core: {
       submitReviewEvent: (event: Parameters<CoreRuntimeShape['submitReviewEvent']>[0]) =>
         withCore((core) => core.submitReviewEvent(event), context),

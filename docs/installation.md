@@ -75,19 +75,9 @@ template remains a placeholder. Ingress fails closed with HTTP `503` when the
 value is missing or malformed, and ignores signed events from installations outside the
 allowlist before calling the internal coordinator.
 
-`<GITHUB_BOT_AUTHOR_IDS_JSON>` is an optional JSON array of positive numeric
-GitHub user IDs, for example `[49699333]`. The renderer writes it to
-`ALLOWED_BOT_AUTHOR_IDS`; omitting it writes `[]`, preserving the default that
-automatic Bot pull requests are ignored. Ingress ignores Bot events when this
-value is missing, malformed, or does not contain the event's numeric user ID.
-It does not affect human pull requests or manual `/ai-review` commands. Do not
-use Bot login names or app slugs as configuration values.
-
-To obtain a Bot account's numeric ID without writing to GitHub, query a pull
-request it created with `gh api repos/<OWNER>/<REPO>/pulls/<NUMBER> --jq
-'.user.id'`, or use the `pull_request.user.id` field from a verified webhook.
-Each independent deployment and its GitHub App must configure its own
-`ALLOWED_BOT_AUTHOR_IDS` value.
+Bot-authored PRs qualify for automatic review when the head and base repository
+IDs match. For a Bot-authored fork PR, a maintainer can request review with
+`/ai-review`.
 
 Independent deployed instances require distinct product GitHub Apps because
 each App has one webhook URL and secret; this does not require a router.
@@ -307,8 +297,7 @@ Subscribe the App to:
 
 - `Pull requests`: `opened`, `reopened`, `synchronize`, and
   `ready_for_review` (all four are accepted by `apps/ingress/src/index.ts` for
-  non-Bot authors and configured Bot author IDs; other Bot-authored automatic
-  events are ignored).
+  same-repository Bot PRs and human-authored PRs; Core checks draft and fork eligibility).
 - `Issue comment`: `created`. The product path is only a comment on a pull
   request with the exact body `/ai-review`.
 
@@ -771,7 +760,7 @@ uses the temporary invocation described above.
    [GitHub App setup](#github-app-permissions-and-installation), generate and
    download its private key, approve `Checks: Write`, install or approve it on
    the selected repositories, and record `<GITHUB_APP_ID>`,
-   `<GITHUB_INSTALLATION_IDS_JSON>`, optional `<GITHUB_BOT_AUTHOR_IDS_JSON>` and
+   `<GITHUB_INSTALLATION_IDS_JSON>` and optional
    `<GITHUB_CHECK_NAME>`. Keep webhook delivery inactive; its URL does not exist
    until step 10. The renderer requires at least one installation ID, so
    installation must precede step 4. Retain the private key securely for step 7;
@@ -824,7 +813,7 @@ uses the temporary invocation described above.
    [zone and custom-domain permissions](#access-and-credentials).
 
    ```sh
-   corepack pnpm render:wrangler <INSTANCE_NAME> <GITHUB_APP_ID> <D1_DATABASE_ID> <RUNNER_VPC_SERVICE_ID> '<GITHUB_INSTALLATION_IDS_JSON>' '<GITHUB_BOT_AUTHOR_IDS_JSON>' '<GITHUB_CHECK_NAME>' '<RELAY_CONFIG_FILE>'
+   corepack pnpm render:wrangler <INSTANCE_NAME> <GITHUB_APP_ID> <D1_DATABASE_ID> <RUNNER_VPC_SERVICE_ID> '<GITHUB_INSTALLATION_IDS_JSON>' '<GITHUB_CHECK_NAME>' '<RELAY_CONFIG_FILE>'
    ```
 
    This writes `apps/dashboard/wrangler.<INSTANCE_NAME>.jsonc` and
@@ -933,17 +922,17 @@ uses the temporary invocation described above.
 
 The application Worker needs the following base settings. Add the [dashboard login configuration](review-configuration.md#dashboard-sign-in-and-model-settings) for operator access and the [relay bindings](#configure-the-managed-inference-relay) for managed inference.
 
-| Worker                    | Plain variable                                                              | Secrets                                                                                                                         | Non-secret bindings                                                   |
-| ------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `<INSTANCE_NAME>-ingress` | `GITHUB_APP_ID`, allowlists, `RELAY_DEFAULT_MODEL_ROUTE`, branding settings | `GITHUB_APP_PRIVATE_KEY`, `RUNNER_AUTH_TOKEN`, `WEBHOOK_SECRET`, `RUNNER_CALLBACK_TOKEN`; optional `REVIEW_CONFIGURATION_TOKEN` | `REVIEW_DB`, `EVIDENCE_BUCKET`, `RUNNER`, `ASSETS`, `INFERENCE_RELAY` |
+| Worker                    | Plain variable                                                                          | Secrets                                                                                                                         | Non-secret bindings                                                   |
+| ------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `<INSTANCE_NAME>-ingress` | `GITHUB_APP_ID`, installation allowlist, `RELAY_DEFAULT_MODEL_ROUTE`, branding settings | `GITHUB_APP_PRIVATE_KEY`, `RUNNER_AUTH_TOKEN`, `WEBHOOK_SECRET`, `RUNNER_CALLBACK_TOKEN`; optional `REVIEW_CONFIGURATION_TOKEN` | `REVIEW_DB`, `EVIDENCE_BUCKET`, `RUNNER`, `ASSETS`, `INFERENCE_RELAY` |
 
 `REVIEW_CONFIGURATION_TOKEN` is optional and enables the operator API and
 catalog read; review execution does not depend on it.
 
-`GITHUB_APP_ID`, `ALLOWED_INSTALLATION_IDS`, and `ALLOWED_BOT_AUTHOR_IDS` are
+`GITHUB_APP_ID` and `ALLOWED_INSTALLATION_IDS` are
 deployment configuration, not secrets. Supply them only through the renderer:
 copy the dedicated product App ID into its core argument and pass the numeric
-installation and optional Bot author IDs in its ingress arguments. Do not leave
+installation IDs in its ingress argument. Do not leave
 either required placeholder, duplicate either value in a secret, or reuse the
 repository-operations App identity. Repository IDs, PR numbers,
 SHAs, `deliveryId`s, `runId`s, and `sandboxId`s are runtime data, not values to
@@ -1123,9 +1112,8 @@ For an existing deployment, edit `vars.GITHUB_CHECK_NAME` in its retained
 when merging template updates or restoring a rollback configuration; do not run
 the renderer over existing files.
 
-For the first render only, the renderer accepts the Check name as the seventh
-argument, before the eighth relay config file. Include the Bot allowlist
-argument when supplying it; use `[]` when that option is unused. Pass the name
+For the first render only, the renderer accepts the Check name as the sixth
+argument, followed by the relay config file. Pass the name
 in the step 4 render command, or an empty quoted argument when unused.
 
 ## Configure the managed inference relay

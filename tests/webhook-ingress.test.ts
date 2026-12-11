@@ -67,7 +67,6 @@ const collectingLog = () => {
 
 type WebhookHarnessOptions = {
   readonly allowedInstallationIds?: unknown;
-  readonly allowedBotAuthorIds?: unknown;
   readonly log?: OperationalLog;
   readonly submitReviewEvent?: WebhookCoreSink['submitReviewEvent'];
   readonly invalidateMetadata?: WebhookCoreSink['invalidateMetadata'];
@@ -86,9 +85,6 @@ const createWebhookHarness = (options: WebhookHarnessOptions = {}) => {
           crypto: globalThis.crypto,
           allowedInstallationIds:
             'allowedInstallationIds' in options ? options.allowedInstallationIds : '[7]',
-          ...(options.allowedBotAuthorIds === undefined
-            ? {}
-            : { allowedBotAuthorIds: options.allowedBotAuthorIds }),
           ...(options.log === undefined ? {} : { log: options.log }),
           core: {
             submitReviewEvent: (event) =>
@@ -200,79 +196,59 @@ describe('Webhook ingress', () => {
     expect(worker.reviews).toHaveLength(1);
   });
 
-  it('ignores an automatic pull request authored by a GitHub Bot', async () => {
-    const { events, log } = collectingLog();
-    const worker = createWebhookHarness({ log });
+  it.each(['public', 'private'])(
+    'ignores an automatic %s fork pull request authored by a Bot',
+    async (visibility) => {
+      const { events, log } = collectingLog();
+      const worker = createWebhookHarness({ log });
 
-    const response = await worker.fetch(
-      await signedRequest({
-        ...payload,
-        pull_request: {
-          ...payload.pull_request,
-          user: { login: 'dependabot[bot]', type: 'Bot' },
-        },
-      }),
-    );
+      const response = await worker.fetch(
+        await signedRequest({
+          ...payload,
+          repository: { ...payload.repository, visibility },
+          pull_request: {
+            ...payload.pull_request,
+            user: { login: 'dependabot[bot]', type: 'Bot' },
+          },
+        }),
+      );
 
-    expect(response.status).toBe(204);
-    expect(worker.metadata).toHaveLength(1);
-    expect(worker.reviews).toHaveLength(0);
-    expect(events).toEqual([
-      {
-        phase: 'ingress',
-        outcome: 'accepted',
-        deliveryId: 'delivery-1',
-        event: 'metadata',
-      },
-      {
+      expect(response.status).toBe(204);
+      expect(worker.reviews).toHaveLength(0);
+      expect(events).toContainEqual({
         phase: 'ingress',
         outcome: 'ignored',
         deliveryId: 'delivery-1',
         event: 'pull_request',
         reason: 'bot_pull_request',
-      },
-    ]);
-  });
+      });
+    },
+  );
 
-  it('delivers an automatic pull request from an allowlisted Bot author', async () => {
-    const worker = createWebhookHarness({ allowedBotAuthorIds: '[12345]' });
+  it.each(['public', 'private'])(
+    'delivers a %s same-repository Bot pull request without author configuration',
+    async (visibility) => {
+      const worker = createWebhookHarness();
 
-    const response = await worker.fetch(
-      await signedRequest({
-        ...payload,
-        pull_request: {
-          ...payload.pull_request,
-          user: { login: 'dependabot[bot]', id: 12345, type: 'Bot' },
-        },
-      }),
-    );
-
-    expect(response.status).toBe(202);
-    expect(worker.reviews).toHaveLength(1);
-  });
-
-  it('fails closed for Bot pull requests with null or missing author IDs', async () => {
-    const worker = createWebhookHarness({ allowedBotAuthorIds: '[12345]' });
-
-    for (const user of [
-      { login: 'bot-with-null-id[bot]', type: 'Bot', id: null },
-      { login: 'bot-without-id[bot]', type: 'Bot' },
-    ]) {
       const response = await worker.fetch(
         await signedRequest({
           ...payload,
-          pull_request: { ...payload.pull_request, user },
+          repository: { ...payload.repository, visibility },
+          pull_request: {
+            ...payload.pull_request,
+            head: { ...payload.pull_request.head, repo: { id: 11 } },
+            user: { login: 'dependabot[bot]', id: 12345, type: 'Bot' },
+          },
         }),
       );
 
-      expect(response.status).toBe(204);
-    }
+      expect(response.status).toBe(202);
+      expect(worker.reviews).toHaveLength(1);
+    },
+  );
 
-    expect(worker.reviews).toHaveLength(0);
-  });
-
-  it('ignores an allowlisted Bot author from an unapproved installation before reaching core', async () => {
-    const worker = createWebhookHarness({ allowedBotAuthorIds: '[12345]' });
+  it('ignores a same-repository Bot pull request from an unapproved installation before reaching core', async () => {
+    const worker = createWebhookHarness();
 
     const response = await worker.fetch(
       await signedRequest({
@@ -280,6 +256,7 @@ describe('Webhook ingress', () => {
         installation: { id: 99 },
         pull_request: {
           ...payload.pull_request,
+          head: { ...payload.pull_request.head, repo: { id: 11 } },
           user: { login: 'dependabot[bot]', id: 12345, type: 'Bot' },
         },
       }),
@@ -329,8 +306,8 @@ describe('Webhook ingress', () => {
     }
   });
 
-  it('delivers a manual review command when the Bot author allowlist is malformed', async () => {
-    const worker = createWebhookHarness({ allowedBotAuthorIds: 'not-json' });
+  it('delivers a manual review command for a pull request', async () => {
+    const worker = createWebhookHarness();
     const request = await signedRequest({
       action: 'created',
       installation: { id: 7 },
@@ -363,28 +340,6 @@ describe('Webhook ingress', () => {
         command: '/ai-review',
       },
     ]);
-  });
-
-  it('keeps non-allowlisted or malformed Bot events ignored without disabling humans', async () => {
-    for (const allowedBotAuthorIds of ['[54321]', 'not-json']) {
-      const worker = createWebhookHarness({ allowedBotAuthorIds });
-
-      const botResponse = await worker.fetch(
-        await signedRequest({
-          ...payload,
-          pull_request: {
-            ...payload.pull_request,
-            user: { login: 'other-bot[bot]', id: 12345, type: 'Bot' },
-          },
-        }),
-      );
-      const humanResponse = await worker.fetch(await signedRequest());
-
-      expect(botResponse.status).toBe(204);
-      expect(humanResponse.status).toBe(202);
-      expect(worker.metadata).toHaveLength(2);
-      expect(worker.reviews).toHaveLength(1);
-    }
   });
 
   it('keeps the accepted response when operational logging fails', async () => {

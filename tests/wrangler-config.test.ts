@@ -20,7 +20,6 @@ const d1DatabaseId = '01234567-89ab-4cde-8123-456789abcdef';
 const runnerVpcServiceId = '11234567-89ab-4cde-8123-456789abcdef';
 const canonicalRunnerVpcServiceId = '01a04174-56d3-7160-ab77-fc3de2b68c57';
 const allowedInstallationIds = '[7]';
-const allowedBotAuthorIds = '[12345]';
 
 type WranglerConfig = {
   workers_dev?: boolean;
@@ -30,7 +29,6 @@ type WranglerConfig = {
     GITHUB_CHECK_NAME?: string;
     DASHBOARD_ORIGIN?: string;
     ALLOWED_INSTALLATION_IDS?: string;
-    ALLOWED_BOT_AUTHOR_IDS?: string;
   };
   secrets?: { required?: readonly string[] };
   d1_databases?: readonly { database_id?: string }[];
@@ -56,7 +54,6 @@ type DeploymentFixture = {
   runWithoutRunnerId: (instanceName: string) => string;
   runWithoutInstallationIds: (instanceName: string) => string;
   runWithInstallationIds: (instanceName: string, installationIds: string) => string;
-  runWithBotAuthorIds: (instanceName: string, botAuthorIds: string) => string;
   runWithCheckName: (instanceName: string, name: string) => string;
   outputs: (instanceName: string) => { application: string };
   read: (instanceName: string) => { application: string };
@@ -77,7 +74,6 @@ const withDeploymentFixture = <T>(callback: (fixture: DeploymentFixture) => T): 
     instanceName: string,
     runnerId?: string,
     configuredInstallationIds: string | null = allowedInstallationIds,
-    configuredBotAuthorIds?: string,
     checkName?: string,
   ) =>
     execFileSync(
@@ -90,7 +86,6 @@ const withDeploymentFixture = <T>(callback: (fixture: DeploymentFixture) => T): 
         d1DatabaseId,
         ...(runnerId === undefined ? [] : [runnerId]),
         ...(configuredInstallationIds === null ? [] : [configuredInstallationIds]),
-        ...(configuredBotAuthorIds === undefined ? [] : [configuredBotAuthorIds]),
         ...(checkName === undefined ? [] : [checkName]),
       ],
       { cwd: root, encoding: 'utf8', stdio: 'pipe' },
@@ -110,10 +105,8 @@ const withDeploymentFixture = <T>(callback: (fixture: DeploymentFixture) => T): 
       runWithoutInstallationIds: (instanceName) => invoke(instanceName, runnerVpcServiceId, null),
       runWithInstallationIds: (instanceName, installationIds) =>
         invoke(instanceName, runnerVpcServiceId, installationIds),
-      runWithBotAuthorIds: (instanceName, botAuthorIds) =>
-        invoke(instanceName, runnerVpcServiceId, allowedInstallationIds, botAuthorIds),
       runWithCheckName: (instanceName, name) =>
-        invoke(instanceName, runnerVpcServiceId, allowedInstallationIds, '[]', name),
+        invoke(instanceName, runnerVpcServiceId, allowedInstallationIds, name),
       outputs,
       read,
     });
@@ -165,7 +158,6 @@ describe('Wrangler deployment tooling', () => {
       .replaceAll('<D1_DATABASE_ID>', d1DatabaseId)
       .replaceAll('<RUNNER_VPC_SERVICE_ID>', runnerVpcServiceId)
       .replaceAll('<GITHUB_INSTALLATION_IDS_JSON>', allowedInstallationIds)
-      .replaceAll('<GITHUB_BOT_AUTHOR_IDS_JSON>', allowedBotAuthorIds)
       .replaceAll('<GITHUB_CHECK_NAME>', '')
       .replaceAll('<RELAY_CONFIG_FILE>', relayConfigPath)
       .split(/\s+/)
@@ -231,23 +223,12 @@ describe('Wrangler deployment tooling', () => {
       expect(first.application).toContain(
         `"ALLOWED_INSTALLATION_IDS": "${allowedInstallationIds}"`,
       );
-      expect(parseConfigText(first.application).vars?.ALLOWED_BOT_AUTHOR_IDS).toBe('[]');
 
       expect(second.application).toContain('"name": "second-instance-ingress"');
       expect(second.application).toContain('"database_name": "second-instance-review-state"');
       expect(second.application).not.toContain('"binding": "CORE"');
       expect(first.application).not.toContain('second-instance');
       expect(second.application).not.toContain('petit-chiba');
-    });
-  });
-
-  it('renders an optional automatic Bot author allowlist', () => {
-    withDeploymentFixture(({ runWithBotAuthorIds: run, read }) => {
-      run('trusted-bots', allowedBotAuthorIds);
-
-      expect(read('trusted-bots').application).toContain(
-        `"ALLOWED_BOT_AUTHOR_IDS": "${allowedBotAuthorIds}"`,
-      );
     });
   });
 
@@ -262,19 +243,19 @@ describe('Wrangler deployment tooling', () => {
     });
   });
 
-  it('rejects the retired seventh PostHog JSON argument before writing output', () => {
+  it('rejects obsolete JSON configuration in the Check name slot before writing output', () => {
     withDeploymentFixture(({ runWithCheckName: run, outputs }) => {
       let error: unknown;
       try {
-        run('legacy-posthog', '{"enabled":false}');
+        run('legacy-bots', '[12345]');
       } catch (cause) {
         error = cause;
       }
       expect(error).toBeInstanceOf(Error);
       const stderr = (error as { stderr?: Buffer | string }).stderr;
       const diagnosis = stderr?.toString() ?? (error as Error).message;
-      expect(diagnosis).toContain('GitHub Check name and must not be a JSON object');
-      expect(existsSync(outputs('legacy-posthog').application)).toBe(false);
+      expect(diagnosis).toContain('GitHub Check name');
+      expect(existsSync(outputs('legacy-bots').application)).toBe(false);
     });
   });
 
@@ -342,7 +323,6 @@ describe('Wrangler deployment tooling', () => {
     const config = parseConfig('apps/dashboard/wrangler.jsonc');
     expect(config.workers_dev).toBe(true);
     expect(config.vars?.ALLOWED_INSTALLATION_IDS).toBe('REPLACE_WITH_GITHUB_INSTALLATION_IDS');
-    expect(config.vars?.ALLOWED_BOT_AUTHOR_IDS).toBe('REPLACE_WITH_GITHUB_BOT_AUTHOR_IDS');
     expect(config.secrets?.required).toEqual([
       'GITHUB_APP_PRIVATE_KEY',
       'RUNNER_AUTH_TOKEN',
