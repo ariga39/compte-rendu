@@ -359,8 +359,8 @@ describe('Runner Job HTTP interface', () => {
         sandboxId: expect.any(String),
         sessionIds: ['session-89'],
         model: 'compte-rendu/deepseek-review',
-        image: 'ghcr.io/ariga39/petit-chiba-opencode:2.4.1-gh2.98.0',
-        openCodeVersion: '2.4.1',
+        image: 'ghcr.io/ariga39/petit-chiba-opencode:2.5.1-gh2.98.0',
+        openCodeVersion: '2.5.1',
         agent: {
           exitCode: 0,
           timedOut: false,

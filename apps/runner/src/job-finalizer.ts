@@ -25,7 +25,7 @@ import type { RunnerFailureCauseValue } from './opencode-config.js';
 
 export const DEFAULT_DESTROY_RETRY_DELAYS_MS = [0, 3_000, 10_000] as const;
 const ARCHIVE_PHASE_TIMEOUT_MS = 2 * 60 * 1000;
-const OPENCODE_VERSION = '2.4.1';
+const OPENCODE_VERSION = '2.5.1';
 
 type JobFailure = NonNullable<ExecutionJobState['failure']>;
 
