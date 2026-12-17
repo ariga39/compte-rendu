@@ -139,7 +139,7 @@ controls. Runner points each model's `settings.baseURL` at
 projects `store: false` plus the frozen controls into the model's sibling
 `body`. Chat controls become top-level `reasoning_effort` or `thinking`.
 Responses controls keep the full `reasoning` object, so fields other than
-`effort` survive. OpenCode 2.4.1 applies `model.body` verbatim, including to
+`effort` survive. OpenCode 2.5.1 applies `model.body` verbatim, including to
 auxiliary title requests.
 
 The relay no longer parses or rewrites request JSON. With no selected effort,

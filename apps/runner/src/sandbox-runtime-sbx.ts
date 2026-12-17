@@ -29,7 +29,7 @@ const MAX_POLICY_JSON_BYTES = 256 * 1024;
 const SBX_MODEL_ENV = 'OPENCODE_API_KEY';
 const SBX_LAUNCHER = 'shell';
 const SBX_EVIDENCE_ROOT = '/tmp/petit-chiba-opencode-evidence';
-const SBX_IMAGE = 'ghcr.io/ariga39/petit-chiba-opencode:2.4.1-gh2.98.0';
+const SBX_IMAGE = 'ghcr.io/ariga39/petit-chiba-opencode:2.5.1-gh2.98.0';
 
 const NetworkPolicyRule = Schema.Struct({
   id: Schema.NonEmptyString,
