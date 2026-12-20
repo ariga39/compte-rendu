@@ -952,6 +952,38 @@ it.each(['custom-review', 'native:openai'])(
   },
 );
 
+it.each(['google-ai-studio', 'custom-google-ai-studio'])(
+  'omits store only for the Google AI Studio Chat destination via %s',
+  async (providerSlug) => {
+    const db = database();
+    try {
+      const upstreamModel = 'gemini-3.1-flash-lite';
+      const sources = Schema.decodeUnknownSync(RelayCatalogSources)([
+        { providerSlug, credentialAlias: 'studio', aliases: { 'review/flash': upstreamModel } },
+        {
+          providerSlug: 'custom-other',
+          credentialAlias: 'other',
+          aliases: { 'other/flash': upstreamModel },
+        },
+      ]);
+      const catalog = createRelayCatalog(db, sources);
+      await catalog.refresh(50);
+      const grant = await createGrantControl(db).issueV2({
+        jobId: 'job-google-ai-studio',
+        snapshot: { routes: ['review/flash', 'other/flash'] },
+        latestIssueDeadline: deadline(),
+      });
+      if (grant.kind !== 'issued') throw new Error(grant.kind);
+      expect(grant.descriptors).toEqual([
+        { routeId: 'review/flash', profile: 'chat', upstreamModel, omitStore: true },
+        { routeId: 'other/flash', profile: 'chat', upstreamModel },
+      ]);
+    } finally {
+      db.close();
+    }
+  },
+);
+
 it('freezes the alias-only source provider and credential on a grant', async () => {
   const db = database();
   try {

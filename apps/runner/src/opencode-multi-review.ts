@@ -288,7 +288,7 @@ function modelConfig(descriptor: ModelRouteDescriptor, serviceBaseUrl: string) {
   const baseURL = `${serviceBaseUrl.replace(/\/+$/, '')}/routes/${descriptor.routeId}`;
   const settings = { baseURL, apiKey: relayCredential };
   const body = {
-    store: false,
+    ...(descriptor.profile === 'chat' && descriptor.omitStore ? {} : { store: false }),
     ...(descriptor.effort === undefined ? {} : descriptor.effort.controls),
   };
   switch (descriptor.profile) {

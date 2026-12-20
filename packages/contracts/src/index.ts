@@ -100,6 +100,7 @@ export const ModelRouteDescriptor = Schema.Struct({
   effort: Schema.optionalKey(AppliedRouteEffort),
   limit: Schema.optionalKey(ModelRouteLimit),
   metadata: Schema.optionalKey(ModelRouteMetadata),
+  omitStore: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ModelRouteDescriptor = typeof ModelRouteDescriptor.Type;
 
