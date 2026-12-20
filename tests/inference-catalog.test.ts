@@ -952,6 +952,53 @@ it.each(['custom-review', 'native:openai'])(
   },
 );
 
+it('strips the configured Gateway model prefix on refresh and grants bare model IDs', async () => {
+  const db = database();
+  try {
+    const sources = Schema.decodeUnknownSync(RelayCatalogSources)([
+      {
+        providerSlug: 'custom-google-ai-studio',
+        credentialAlias: 'studio',
+        discovery: 'gateway',
+        stripModelPrefix: 'models/',
+        profile: 'chat',
+        prefix: 'google-ai-studio/',
+      },
+    ]);
+    const catalog = createRelayCatalog(db, sources, {
+      accountId: 'account',
+      gatewayId: 'gateway',
+      runToken: 'test-run-token',
+    });
+    const data: { id: string; capabilities?: { tools: { supported: boolean } } }[] = [
+      { id: 'models/gemini-3.1-flash-lite' },
+      { id: 'models/no-tools', capabilities: { tools: { supported: false } } },
+    ];
+    vi.stubGlobal('fetch', async () => Response.json({ object: 'list', data }));
+    await catalog.refresh(50);
+    expect((await catalog.get()).routes).toEqual(['google-ai-studio/gemini-3.1-flash-lite']);
+    data.push({ id: 'models/gemini-3.1-pro-preview' }, { id: 'new-family' });
+    await catalog.refresh(100);
+    expect((await catalog.get()).routes).toEqual([
+      'google-ai-studio/gemini-3.1-flash-lite',
+      'google-ai-studio/gemini-3.1-pro-preview',
+      'google-ai-studio/new-family',
+    ]);
+    await expect(
+      createGrantControl(db).issueV2({
+        jobId: 'job-discovery',
+        snapshot: { routes: ['google-ai-studio/gemini-3.1-pro-preview'] },
+        latestIssueDeadline: deadline(),
+      }),
+    ).resolves.toMatchObject({
+      kind: 'issued',
+      descriptors: [{ upstreamModel: 'gemini-3.1-pro-preview', profile: 'chat', omitStore: true }],
+    });
+  } finally {
+    db.close();
+  }
+});
+
 it.each(['google-ai-studio', 'custom-google-ai-studio'])(
   'omits store only for the Google AI Studio Chat destination via %s',
   async (providerSlug) => {

@@ -256,21 +256,24 @@ with a [Cloudflare AI Gateway custom provider](https://developers.cloudflare.com
    for that custom provider with alias `google-ai-studio`. Keep the key out
    of the catalog, Runner and sandbox.
 3. Add this entry to `catalogSources` in the [relay configuration](installation.md#configure-the-managed-inference-relay).
-   Use a tool-capable model available to the key.
+   The relay reads the model list through Gateway using the same BYOK alias.
 
 ```json
 {
   "providerSlug": "custom-google-ai-studio",
   "credentialAlias": "google-ai-studio",
   "profile": "chat",
-  "aliases": {
-    "google-ai-studio/gemini-3.1-flash-lite": "gemini-3.1-flash-lite"
-  }
+  "discovery": "gateway",
+  "stripModelPrefix": "models/",
+  "prefix": "google-ai-studio/"
 }
 ```
 
-Deploy the updated Runner and inference Worker together before selecting the
-route. After catalog refresh, choose the alias in [review settings](review-configuration.md).
+Google lists resource names such as `models/gemini-pro-latest`. The relay removes
+the configured leading prefix before constructing the route and sending the
+model ID to Chat. Refresh adds new IDs automatically. Google's list includes
+specialized models and does not advertise tool support. Choose a tool-capable
+Chat model in [review settings](review-configuration.md) after refresh.
 Verify a review with a read-only tool call, a streamed decision and usage in the dashboard.
 
 The gateway path `custom-google-ai-studio` selects this behavior for Chat,
@@ -300,6 +303,8 @@ Choose discovery according to how that provider exposes its model list.
   when inference uses a native Gateway destination.
 - For a protected list, set `"discovery": "gateway"` and `prefix`. The relay
   calls the provider's `/models` endpoint through Gateway using its BYOK alias.
+  Optional `stripModelPrefix` removes one matching literal prefix from each
+  upstream ID. Other IDs pass through unchanged.
   Confirm this endpoint lists the selected models before cutover.
 - For fixed routes, provide a nonempty `aliases` map from review route ID to
   upstream model ID. A source with only aliases makes no discovery request.
