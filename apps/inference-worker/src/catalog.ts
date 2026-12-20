@@ -82,6 +82,7 @@ const readSource = async (
     headers['user-agent'] = PUBLIC_USER_AGENT;
   }
 
+  const strip = 'discovery' in source ? source.stripModelPrefix : undefined;
   const models: Record<string, RouteModel> = {};
   const allowedProfiles = sourceProfiles(source);
   const preferredProfile = sourceDefaultProfile(source);
@@ -97,8 +98,9 @@ const readSource = async (
     rejected += result.rejected;
     const overrides = source.models;
     for (const entry of result.models) {
-      const routeId = source.prefix + entry.id;
-      if (!validId(entry.id) || !validId(routeId)) {
+      const model = strip && entry.id.startsWith(strip) ? entry.id.slice(strip.length) : entry.id;
+      const routeId = source.prefix + model;
+      if (!validId(entry.id) || !validId(model) || !validId(routeId)) {
         rejected += 1;
         continue;
       }
@@ -146,7 +148,7 @@ const readSource = async (
       }
       const limit = override?.limit ?? entry.limit;
       models[routeId] = {
-        model: entry.id,
+        model,
         profile,
         limit,
         efforts,

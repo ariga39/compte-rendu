@@ -47,6 +47,7 @@ export const RelayCatalogSource = Schema.Union([
     ...profileFields,
     ...sourceEfforts,
     discovery: Schema.Literal('gateway'),
+    stripModelPrefix: Schema.optionalKey(DiscoveryPrefix),
     prefix: DiscoveryPrefix,
     aliases: Schema.optionalKey(aliases),
     models: Schema.optionalKey(routeOverrides),
