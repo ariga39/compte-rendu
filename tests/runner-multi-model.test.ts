@@ -529,6 +529,45 @@ describe('Runner multi-model review', () => {
     });
   });
 
+  it('omits store only from a flagged Google AI Studio Chat model body', () => {
+    const config = JSON.parse(
+      multiReviewConfig({
+        selection: {
+          reviewers: ['google-ai-studio/gemini-3.1-flash-lite', 'review-provider/deepseek'],
+          synthesis: 'google-ai-studio/gemini-3.1-flash-lite',
+        },
+        serviceBaseUrl: 'https://inference.example/v1',
+        descriptors: [
+          {
+            routeId: 'google-ai-studio/gemini-3.1-flash-lite',
+            profile: 'chat',
+            upstreamModel: 'gemini-3.1-flash-lite',
+            omitStore: true,
+            effort: { name: 'low', controls: { reasoning_effort: 'low' } },
+          },
+          {
+            routeId: 'review-provider/deepseek',
+            profile: 'chat',
+            upstreamModel: 'deepseek-native',
+            effort: { name: 'high', controls: { reasoning_effort: 'high' } },
+          },
+        ],
+        shellPermissionRules: [],
+        reviewerTask: 'review task',
+      }),
+    );
+    const gemini = config.providers['google-ai-studio'].models['gemini-3.1-flash-lite'];
+    expect(gemini).toMatchObject({
+      modelID: 'gemini-3.1-flash-lite',
+      body: { reasoning_effort: 'low' },
+    });
+    expect(gemini.body).not.toHaveProperty('store');
+    expect(config.providers['review-provider'].models.deepseek.body).toEqual({
+      store: false,
+      reasoning_effort: 'high',
+    });
+  });
+
   it('registers generic extra stage agents with read-only reviewer permissions', () => {
     const baseOptions = {
       serviceBaseUrl: 'https://inference.example/v1',

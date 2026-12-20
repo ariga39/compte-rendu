@@ -21,7 +21,7 @@ ignored; no issuer generation is required.
 
 Use the HTTPS callback origin and its Runner bearer for grant control. The inference hostname must be a separate HTTPS FQDN on port 443 with base path `/v1`. The Sandbox receives a job-scoped credential through the runtime’s secret injection mechanism. Supplier credentials and the Gateway Run token stay in Cloudflare.
 
-The Runner calls `/runner-llm/issue-v2` with the run ID, job ID, attempt and routes. It returns only the grant token, expiry and one client descriptor per frozen route: `{ routeId, upstreamModel, profile, effort?, limit?, metadata? }` where `profile` is `chat` or `responses`. `metadata` carries only the OpenCode-supported model description, such as name, family, release date, capabilities and cost. The relay keeps the Gateway provider slug, credential alias and destination URL private. This is the sole grant path; `/runner-llm/issue` is removed. Grants expire after four review budgets (currently six hours); Sandbox resource lifetime stays pinned separately at two hours. The Runner revokes by job ID on completion or cancellation with a bounded retry. An unconfirmed revocation fails only that review and never blocks later admissions; the fixed expiry bounds a lost response or crash. See [maintenance drain](operations.md#drain-before-maintenance).
+The Runner calls `/runner-llm/issue-v2` with the run ID, job ID, attempt and routes. It returns only the grant token, expiry and one client descriptor per frozen route: `{ routeId, upstreamModel, profile, effort?, limit?, metadata?, omitStore? }` where `profile` is `chat` or `responses`. `metadata` carries only the OpenCode-supported model description, such as name, family, release date, capabilities and cost. The relay keeps the Gateway provider slug, credential alias and destination URL private. This is the sole grant path; `/runner-llm/issue` is removed. Grants expire after four review budgets (currently six hours); Sandbox resource lifetime stays pinned separately at two hours. The Runner revokes by job ID on completion or cancellation with a bounded retry. An unconfirmed revocation fails only that review and never blocks later admissions; the fixed expiry bounds a lost response or crash. See [maintenance drain](operations.md#drain-before-maintenance).
 
 ### Change a review model without restarting
 
@@ -140,7 +140,8 @@ projects `store: false` plus the frozen controls into the model's sibling
 `body`. Chat controls become top-level `reasoning_effort` or `thinking`.
 Responses controls keep the full `reasoning` object, so fields other than
 `effort` survive. OpenCode 2.5.1 applies `model.body` verbatim, including to
-auxiliary title requests.
+auxiliary title requests. When the descriptor specifies `omitStore: true`,
+Runner omits `store` on Chat requests and keeps the effort controls.
 
 The relay no longer parses or rewrites request JSON. With no selected effort,
 client controls pass through unchanged for both protocols; with a selected
@@ -242,6 +243,41 @@ destinations are removed. This is a deliberate breaking change. Models from
 those providers remain usable through an OpenAI-compatible Chat or Responses
 provider.
 
+### Google AI Studio
+
+Use Google's [OpenAI-compatible Chat endpoint](https://ai.google.dev/gemini-api/docs/openai)
+with a [Cloudflare AI Gateway custom provider](https://developers.cloudflare.com/ai-gateway/configuration/custom-providers/).
+
+1. Create a custom provider with slug `google-ai-studio` and base URL
+   `https://generativelanguage.googleapis.com/v1beta/openai`. The gateway
+   appends `/chat/completions` to this fixed prefix.
+2. In the authenticated gateway, store the Google AI Studio API key as a
+   [BYOK provider key](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/)
+   for that custom provider with alias `google-ai-studio`. Keep the key out
+   of the catalog, Runner and sandbox.
+3. Add this entry to `catalogSources` in the [relay configuration](installation.md#configure-the-managed-inference-relay).
+   Use a tool-capable model available to the key.
+
+```json
+{
+  "providerSlug": "custom-google-ai-studio",
+  "credentialAlias": "google-ai-studio",
+  "profile": "chat",
+  "aliases": {
+    "google-ai-studio/gemini-3.1-flash-lite": "gemini-3.1-flash-lite"
+  }
+}
+```
+
+Deploy the updated Runner and inference Worker together before selecting the
+route. After catalog refresh, choose the alias in [review settings](review-configuration.md).
+Verify a review with a read-only tool call, a streamed decision and usage in the dashboard.
+
+The gateway path `custom-google-ai-studio` selects this behavior for Chat,
+including when the catalog uses the bare slug `google-ai-studio`. Google rejects
+`store: false`, so the relay marks the grant descriptor with `omitStore: true`.
+Other destinations keep their usual request bodies even for the same model ID.
+
 ### Managed relay model catalog
 
 Set the inference Worker's `RELAY_CATALOG_SOURCES` variable to a JSON array.
@@ -249,9 +285,9 @@ Every source names a Gateway destination in `providerSlug` and its BYOK credenti
 Use `native:openai` for Cloudflare’s built-in OpenAI provider. Bare names continue
 to select custom providers, so `openai` and `custom-openai` both select
 `/custom-openai`. Use a new route ID when changing an existing route’s destination.
-Direct native Anthropic and Google AI Studio destinations are not supported by
-this release; models from those providers remain usable through an
-OpenAI-compatible Chat or Responses provider.
+For Gemini, follow the [Google AI Studio setup](#google-ai-studio). The native
+Gemini and Anthropic Messages protocols remain retired.
+
 Gateway discovery reads the generic catalog envelope and pagination used by the
 destination. Declare verified routes in `models` when the list supplies IDs
 without tool capability metadata, or use explicit aliases.

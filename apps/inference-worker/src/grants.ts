@@ -7,7 +7,7 @@ import {
   type ModelRouteDescriptor,
   type ModelRouteMetadata,
 } from '@compte-rendu/contracts';
-import { FrozenRouteMapping, RouteId, type FrozenRoute } from './routes.ts';
+import { FrozenRouteMapping, gatewayProviderPath, RouteId, type FrozenRoute } from './routes.ts';
 import { modelRouteMetadata } from './model-metadata.ts';
 
 export const GRANT_TTL_MS = 4 * REVIEW_ATTEMPT_BUDGET_MS;
@@ -280,7 +280,12 @@ export const createGrantControl = (database: D1DatabaseLike): InferenceGrantCont
         kind: 'issued',
         token: result.token,
         expiresAt: result.expiresAt,
-        descriptors: result.frozen.map(({ routeId, profile, upstreamModel, effort, limit }) => {
+        descriptors: result.frozen.map((route) => {
+          const { routeId, profile, upstreamModel, effort, limit } = route;
+          // Google rejects the store field even when it is false.
+          const omitStore =
+            profile === 'chat' &&
+            gatewayProviderPath(route.providerSlug) === 'custom-google-ai-studio';
           const metadata = result.metadata.get(routeId);
           return {
             routeId,
@@ -288,6 +293,7 @@ export const createGrantControl = (database: D1DatabaseLike): InferenceGrantCont
             upstreamModel,
             ...(effort === undefined ? {} : { effort }),
             ...(limit === undefined ? {} : { limit }),
+            ...(omitStore ? { omitStore: true as const } : {}),
             ...(metadata === undefined ? {} : { metadata }),
           };
         }),
