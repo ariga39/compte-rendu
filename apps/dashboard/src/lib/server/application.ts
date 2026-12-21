@@ -239,11 +239,9 @@ export async function runApplicationScheduled(
     const [metadata, relay, recoveries] = yield* Effect.all(
       [
         core.refreshMetadata().pipe(Effect.catchDefect((defect) => Effect.fail(defect))),
-        Effect.tryPromise({
-          try: () =>
-            env.INFERENCE_RELAY?.refreshCatalog(controller.scheduledTime) ?? Promise.resolve(),
-          catch: (error: unknown) => error,
-        }).pipe(Effect.catchDefect((defect) => Effect.fail(defect))),
+        core
+          .refreshCatalog(controller.scheduledTime)
+          .pipe(Effect.catchDefect((defect) => Effect.fail(defect))),
         core
           .reconcileRecoveries(controller.scheduledTime)
           .pipe(Effect.catchDefect((defect) => Effect.fail(defect))),

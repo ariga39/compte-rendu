@@ -14,7 +14,7 @@ import { createJobControl } from './job-control';
 import { readPublicationRecord } from './publication-record';
 import { createReviewAdmission } from './review-admission';
 import { publishTerminalCheck } from './review-publication';
-import { handleReviewConfiguration } from './review-configuration';
+import { handleReviewConfiguration, refreshReviewCatalog } from './review-configuration';
 import type { ReviewCheckSetupDefer } from './review-records';
 import { createRunnerProtocol } from './runner-protocol';
 import {
@@ -66,6 +66,7 @@ export interface CoreRuntimeShape {
   readonly reconcileCancellations: (now: number, runId?: string) => Effect.Effect<void, unknown>;
   readonly reconcilePublications: (now: number) => Effect.Effect<void, unknown>;
   readonly reconcileRecoveries: (now: number) => Effect.Effect<void, unknown>;
+  readonly refreshCatalog: (scheduledTime: number) => Effect.Effect<void, unknown>;
   readonly refreshMetadata: () => Effect.Effect<RefreshSummary, unknown>;
   readonly effortDetail: (
     runId: string,
@@ -321,6 +322,7 @@ export const makeCoreRuntime = (
       port(() => jobControl.reconcileCancellations(now, runId)),
     reconcilePublications,
     reconcileRecoveries,
+    refreshCatalog: (at) => refreshReviewCatalog(env.REVIEW_DB, env.INFERENCE_RELAY, at),
     refreshMetadata,
     effortDetail,
     dashboardConfig: () =>

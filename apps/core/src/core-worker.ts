@@ -15,6 +15,7 @@ export interface CoreWorkerEnv extends Partial<CoreEnv> {
   readonly REVIEW_DB: D1DatabaseLike;
   readonly INFERENCE_RELAY?: RelayControl & {
     catalog(input?: {
+      readonly includeAliases?: boolean;
       readonly includeModels?: boolean;
       readonly models?: boolean;
     }): Promise<RelayCatalogSnapshot>;

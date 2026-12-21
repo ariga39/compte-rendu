@@ -272,12 +272,13 @@ const activeProfilesSql = "('chat', 'responses')";
 // A historical route that no longer has an active profile is a permanent
 // tombstone: it keeps its identity, stays hidden, and is never reused by a
 // discovery candidate.
-const visible = `SELECT DISTINCT v.id FROM (
+const eligible = `SELECT DISTINCT v.id FROM (
   SELECT c.id, c.is_alias, MIN(c.is_alias) OVER (PARTITION BY c.provider, c.credential, c.model, c.profile) AS preferred
   FROM candidates c
   WHERE NOT EXISTS (SELECT 1 FROM catalog_routes r
     WHERE r.route_id = c.id AND r.profile NOT IN ${activeProfilesSql})
-) v WHERE v.is_alias = v.preferred`;
+) v`;
+const visible = `${eligible} WHERE v.is_alias = v.preferred`;
 
 // Every statement in the D1 batch observes this watermark. Advance it last so
 // a slow fetch from an older cron invocation cannot undo a newer snapshot.
@@ -433,14 +434,19 @@ export function createRelayCatalog(
       await db.batch(statements);
     },
     async get(
-      options: { readonly includeModels?: boolean; readonly models?: boolean } = {},
+      options: {
+        readonly includeAliases?: boolean;
+        readonly includeModels?: boolean;
+        readonly models?: boolean;
+      } = {},
     ): Promise<RelayCatalogSnapshot> {
       const includeModels = options.includeModels ?? options.models ?? false;
+      const membership = options.includeAliases ? eligible : visible;
       const meta = await db
         .prepare(`WITH candidates AS (${active})
-        SELECT (SELECT json_group_array(id) FROM (${visible} ORDER BY id)) AS routes,
+        SELECT (SELECT json_group_array(id) FROM (${membership} ORDER BY id)) AS routes,
           (SELECT json_group_object(v.id, json(coalesce(r.efforts_json, '[]')))
-            FROM (${visible}) v LEFT JOIN catalog_routes r ON r.route_id = v.id
+            FROM (${membership}) v LEFT JOIN catalog_routes r ON r.route_id = v.id
             WHERE coalesce(r.efforts_json, '[]') <> '[]') AS efforts,
           EXISTS (SELECT 1 FROM catalog_sources JOIN json_each(?) cfg ON cfg.key=source_key) AS initialized,
           last_attempt,last_complete,rejected,error FROM catalog_refresh WHERE id=1`)
@@ -475,7 +481,7 @@ export function createRelayCatalog(
         const rows = await db
           .prepare(`WITH candidates AS (${active})
           SELECT v.id AS routeId, r.metadata_json AS metadataJson
-          FROM (${visible}) v JOIN catalog_routes r ON r.route_id = v.id
+          FROM (${membership}) v JOIN catalog_routes r ON r.route_id = v.id
           WHERE r.metadata_json IS NOT NULL`)
           .bind(configured)
           .all<{ readonly routeId: string; readonly metadataJson: string }>();

@@ -32,6 +32,7 @@ import type { FrozenRoute } from './routes.ts';
 const GatewayIdentity = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const UsageInput = Schema.Struct({ jobId: Schema.NonEmptyString });
 const CatalogInput = Schema.Struct({
+  includeAliases: Schema.optionalKey(Schema.Boolean),
   includeModels: Schema.optionalKey(Schema.Boolean),
   models: Schema.optionalKey(Schema.Boolean),
 });
@@ -149,10 +150,11 @@ export class InferenceWorker extends WorkerEntrypoint<InferenceWorkerEnv> {
   catalog(input: unknown = {}) {
     const decoded = Schema.decodeUnknownOption(CatalogInput, { onExcessProperty: 'error' })(input);
     if (Option.isNone(decoded)) return this.#modelCatalog().get();
-    const { includeModels, models } = decoded.value;
-    return this.#modelCatalog().get(
-      includeModels === true || models === true ? { includeModels: true } : {},
-    );
+    const { includeAliases, includeModels, models } = decoded.value;
+    return this.#modelCatalog().get({
+      includeAliases: includeAliases === true,
+      includeModels: includeModels === true || models === true,
+    });
   }
 
   refreshCatalog(scheduledTime: number) {

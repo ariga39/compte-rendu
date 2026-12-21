@@ -7,6 +7,7 @@ import {
   readBoundedRequestBody,
   type RouteEffortOption,
 } from '@compte-rendu/contracts';
+import type { CoreWorkerEnv } from './core-worker';
 import type { D1DatabaseLike } from './review-state-store';
 
 interface ConfigurationRow {
@@ -130,6 +131,57 @@ const decodeStoredSelection = (raw: string | null): ReviewModelSelection | null 
   })(raw);
   return Option.isSome(decoded) ? decoded.value : undefined;
 };
+
+export const refreshReviewCatalog = (
+  database: D1DatabaseLike,
+  relay: CoreWorkerEnv['INFERENCE_RELAY'],
+  scheduledTime: number,
+) =>
+  Effect.gen(function* () {
+    if (!relay) return;
+    yield* Effect.tryPromise(() => relay.refreshCatalog(scheduledTime));
+    const row = yield* Effect.tryPromise(() => readConfiguration(database));
+    if (!row) return;
+    const selection = decodeStoredSelection(row.selection);
+    if (!selection) return;
+    const catalog = yield* Effect.tryPromise(() => relay.catalog({ includeAliases: true }));
+    const at = new Date(scheduledTime).toISOString();
+    if (
+      catalog.lastSuccessAt !== at ||
+      catalog.lastAttemptAt !== at ||
+      catalog.lastRefreshError !== null
+    )
+      return;
+
+    const available = new Set(catalog.routes);
+    const reviewers = selection.reviewers.filter((route) => available.has(route));
+    const first = reviewers[0];
+    if (!first) return;
+    const synthesis = available.has(selection.synthesis) ? selection.synthesis : first;
+    if (reviewers.length === selection.reviewers.length && synthesis === selection.synthesis)
+      return;
+    const next = { reviewers, synthesis };
+    const routes = executionRoutes(next);
+    const efforts = Object.fromEntries(
+      Object.entries(selection.efforts ?? {}).filter(([id]) => available.has(id)),
+    );
+    const snapshot = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Array(FrozenRouteEffort)),
+    )(row.effort_snapshot ?? '[]');
+    yield* Effect.tryPromise(() =>
+      database
+        .prepare(
+          `UPDATE review_configuration SET revision = revision + 1, selection = ?, effort_snapshot = ?
+           WHERE id = 1 AND revision = ?`,
+        )
+        .bind(
+          JSON.stringify(Object.keys(efforts).length ? { ...next, efforts } : next),
+          JSON.stringify(snapshot.filter(({ routeId }) => routes.includes(routeId))),
+          row.revision,
+        )
+        .run(),
+    );
+  });
 
 export const handleReviewConfiguration = (
   request: Request,
