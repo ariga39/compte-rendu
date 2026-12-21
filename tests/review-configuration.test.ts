@@ -1,7 +1,10 @@
 import { expect, it } from 'vitest';
 import { createCoreWorker } from './support/core-worker-runtime';
 import { SqliteD1Database } from './support/d1-database';
-import { createApplication } from '../apps/dashboard/src/lib/server/application';
+import {
+  createApplication,
+  runApplicationScheduled,
+} from '../apps/dashboard/src/lib/server/application';
 import { createD1ReviewStateStore } from '../apps/core/src/index';
 
 const selection = {
@@ -539,3 +542,64 @@ it('changes only concurrency without relay access or rewriting the frozen effort
     database.close();
   }
 });
+
+it.each([
+  [
+    'withdrawn synthesis',
+    ['another-review', 'step-review'],
+    true,
+    { reviewers: ['step-review', 'another-review'], synthesis: 'step-review' },
+  ],
+  [
+    'withdrawn third reviewer',
+    ['deepseek-review', 'step-review'],
+    true,
+    { reviewers: ['step-review', 'deepseek-review'], synthesis: 'deepseek-review' },
+  ],
+  ['no remaining reviewer', ['another-model'], true, null],
+  ['failed refresh', ['step-review'], false, null],
+] as const)(
+  'reconciles a saved roster after a scheduled refresh with %s',
+  async (_, routes, healthy, remaining) => {
+    const database = new SqliteD1Database();
+    try {
+      const env = environment(database);
+      const core = createCoreWorker(env);
+      const original = {
+        reviewers: ['step-review', 'deepseek-review', 'another-review'],
+        synthesis: 'deepseek-review',
+      };
+      expect(
+        (
+          await core.handleReviewConfiguration(
+            settingsRequest('PUT', { revision: 0, selection: original }),
+          )
+        ).status,
+      ).toBe(200);
+      const scheduledTime = Date.now();
+      const at = new Date(scheduledTime).toISOString();
+      const relay = env.INFERENCE_RELAY;
+      const refreshed = {
+        ...env,
+        INFERENCE_RELAY: {
+          ...relay,
+          catalog: async () => ({
+            ...(await relay.catalog()),
+            routes,
+            lastAttemptAt: at,
+            lastSuccessAt: healthy ? at : null,
+            lastRefreshError: healthy ? null : 'refresh failed',
+          }),
+        },
+      };
+      await runApplicationScheduled({ scheduledTime }, refreshed);
+      await runApplicationScheduled({ scheduledTime }, refreshed);
+      const response = await core.handleReviewConfiguration(settingsRequest('GET'));
+      expect(await response.json()).toMatchObject(
+        remaining ? { revision: 2, selection: remaining } : { revision: 1, selection: original },
+      );
+    } finally {
+      database.close();
+    }
+  },
+);

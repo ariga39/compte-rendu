@@ -65,18 +65,22 @@ choices to contribute.
 
 Read candidates from the active membership in Settings and the catalog API.
 Validate explicit selections against that list at save time in both Settings and
-the operator API. Show a saved reviewer or synthesis model that has disappeared
-as unavailable and let the editor replace it. If an alias duplicates a discovered
-route to the identical provider, credential and model, present the discovered
-route for new choices and retain the old ID on existing configurations and jobs.
+the operator API. After a successful
+scheduled refresh of all sources, Core removes withdrawn reviewers from an
+explicit selection, preserving order and the surviving frozen effort controls.
+If the synthesis model disappears, the first remaining reviewer takes its place.
+A single reviewer returns directly. An alias hidden by a duplicate discovered
+route remains eligible while configured.
 
-Keep the saved selection until an editor changes it. Removing a model from the
-picker does not prove that requests using its ID will fail. An existing selection
-(including the installation default) can therefore still run. No catalog read is
-needed at webhook admission. Core freezes the selected revision when queueing;
-the relay resolves those IDs when issuing a grant. Upstream refusals follow the
-existing job failure path. Configuration revisions order editor writes only;
-the scheduled refresh time orders catalog updates independently.
+The update increments the configuration revision once and checks that no editor
+has saved a newer revision. If no selected reviewer remains, the operator must
+choose a replacement. Settings marks missing routes unavailable. Failed or stale
+refreshes, request errors and quota limits do not remove models. Models that
+return to the catalog require explicit reselection after removal.
+
+The installation default stays under deployment control. Webhook admission
+freezes the current revision without a catalog read. Queued and running jobs
+keep their original selections and effort controls.
 
 Keep existing route mappings while discovery memberships are populated from a
 complete refresh. If a source cannot refresh, expose its discovery failure, and

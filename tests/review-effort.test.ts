@@ -2,7 +2,10 @@ import { expect, it, vi } from 'vitest';
 import type { EffortJobDetail } from '../packages/contracts/src';
 import { createCoreWorker } from './support/core-worker-runtime';
 import { createD1ReviewStateStore } from '../apps/core/src/index';
-import { createApplication } from '../apps/dashboard/src/lib/server/application';
+import {
+  createApplication,
+  runApplicationScheduled,
+} from '../apps/dashboard/src/lib/server/application';
 import { SqliteD1Database } from './support/d1-database';
 
 const deepseek = 'review-provider/deepseek-v4.1-flash';
@@ -159,6 +162,63 @@ it('saves a Responses reviewer effort through the existing settings chain', asyn
         ).effort_snapshot,
       ),
     ).toEqual([]);
+  } finally {
+    database.close();
+  }
+});
+
+it('filters withdrawn reviewers on refresh and freezes only surviving effort controls for new jobs', async () => {
+  const database = new SqliteD1Database();
+  try {
+    const core = createCoreWorker(environment(database));
+    const saved = await core.handleReviewConfiguration(
+      settingsRequest('PUT', { revision: 0, selection }),
+    );
+    expect(saved.status).toBe(200);
+    const scheduledTime = Date.parse('2026-11-20T00:00:00Z');
+    const refreshed = environment(database, {
+      catalog: async () => ({
+        ...catalog(),
+        routes: [deepseek],
+        efforts: {},
+        lastSuccessAt: new Date(scheduledTime).toISOString(),
+        lastAttemptAt: new Date(scheduledTime).toISOString(),
+      }),
+    });
+    await runApplicationScheduled({ scheduledTime }, refreshed);
+    const expected = {
+      reviewers: [deepseek],
+      synthesis: deepseek,
+      efforts: { [deepseek]: 'high' },
+    };
+    const read = await core.handleReviewConfiguration(settingsRequest('GET'));
+    expect(await read.json()).toMatchObject({ revision: 2, selection: expected });
+    const store = createD1ReviewStateStore(database);
+    const admit = (deliveryId: string, pullRequestNumber: number, occurredAt: string) =>
+      store.claimReview({
+        deliveryId,
+        occurredAt,
+        job: {
+          repositoryId: 11,
+          installationId: 7,
+          pullRequestNumber,
+          baseSha: '1'.repeat(40),
+          headSha: '2'.repeat(40),
+          trigger: 'automatic',
+        },
+      });
+    await admit('after-withdrawal', 42, '2026-11-20T00:01:00Z');
+    const claim = await store.claimNextJob({
+      jobId: 'after-withdrawal',
+      attempt: 1,
+      occurredAt: '2026-11-20T00:02:00Z',
+    });
+    if (claim.kind !== 'claimed') throw new Error('expected the queued review');
+    expect(claim.job.reviewConfiguration).toEqual({
+      revision: 2,
+      selection: expected,
+      efforts: [{ routeId: deepseek, name: 'high', controls: deepseekControls }],
+    });
   } finally {
     database.close();
   }

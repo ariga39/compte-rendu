@@ -856,6 +856,10 @@ it('presents a discovered route instead of an alias with the same provider, cred
     const catalog = createRelayCatalog(db, [source]);
     await catalog.refresh(50);
     expect((await catalog.get()).routes).toEqual(['provider/same-model']);
+    expect((await catalog.get({ includeAliases: true })).routes).toEqual([
+      'legacy-review',
+      'provider/same-model',
+    ]);
     await expect(
       createGrantControl(db).issueV2({
         jobId: 'job-legacy-alias',
