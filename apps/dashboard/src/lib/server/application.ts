@@ -1,4 +1,8 @@
-import { canonicalDashboardOrigin, createCloudflareOperationalLog } from '@compte-rendu/contracts';
+import {
+  canonicalDashboardOrigin,
+  createCloudflareOperationalLog,
+  verifyBearerToken,
+} from '@compte-rendu/contracts';
 import { Effect, Result } from 'effect';
 import { authRoute, noStore, requireOperator, sessionViewer } from './auth';
 import { modelSettings, type LoginEnv } from './model-settings';
@@ -21,8 +25,7 @@ type RequestContext = { waitUntil(task: Promise<unknown>): void };
 const emptyNoStore = (status: number) =>
   new Response(null, { status, headers: { 'cache-control': 'no-store' } });
 const runnerAuthorized = (request: Request, env: ApplicationEnv) =>
-  Boolean(env.RUNNER_CALLBACK_TOKEN?.trim()) &&
-  request.headers.get('authorization') === `Bearer ${env.RUNNER_CALLBACK_TOKEN}`;
+  verifyBearerToken(request.headers.get('authorization'), env.RUNNER_CALLBACK_TOKEN);
 
 export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerDependencies = {}) {
   const withCore = <A, E>(
@@ -147,21 +150,24 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
         return handleRunnerLlmControl(request, env, env.RUNNER_CALLBACK_TOKEN);
       if (path === '/api/review-configuration/catalog') {
         if (request.method !== 'GET') return Effect.succeed(new Response(null, { status: 405 }));
-        if (
-          !env.REVIEW_CONFIGURATION_TOKEN?.trim() ||
-          request.headers.get('authorization') !== 'Bearer ' + env.REVIEW_CONFIGURATION_TOKEN
-        )
-          return Effect.succeed(new Response(null, { status: 401 }));
-        if (!env.INFERENCE_RELAY) return Effect.succeed(new Response(null, { status: 503 }));
         const params = url.searchParams;
         const detail = (name: string) => ['1', 'true'].includes(params.get(name) ?? '');
         const includeModels = detail('models') || detail('includeModels');
-        return Effect.promise(async () =>
-          Response.json(
-            await env.INFERENCE_RELAY!.catalog(includeModels ? { includeModels: true } : undefined),
-            { headers: { 'cache-control': 'no-store' } },
-          ),
-        ).pipe(
+        return Effect.gen(function* () {
+          const authorized = yield* Effect.promise(() =>
+            verifyBearerToken(request.headers.get('authorization'), env.REVIEW_CONFIGURATION_TOKEN),
+          );
+          if (!authorized) return new Response(null, { status: 401 });
+          if (!env.INFERENCE_RELAY) return new Response(null, { status: 503 });
+          return yield* Effect.tryPromise(async () =>
+            Response.json(
+              await env.INFERENCE_RELAY!.catalog(
+                includeModels ? { includeModels: true } : undefined,
+              ),
+              { headers: { 'cache-control': 'no-store' } },
+            ),
+          );
+        }).pipe(
           Effect.catch(() => Effect.succeed(new Response(null, { status: 503 }))),
           Effect.catchDefect(() => Effect.succeed(new Response(null, { status: 503 }))),
         );
@@ -191,12 +197,14 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
         const isClaimHead = path === '/runner-claim' && request.method === 'HEAD';
         if (request.method !== 'POST' && !isClaimHead)
           return Effect.succeed(new Response(null, { status: 405 }));
-        if (!runnerAuthorized(request, env))
-          return Effect.succeed(new Response(null, { status: 401 }));
-        return withCore(
-          (core) => (isClaimHead ? core.readRunnerConcurrency() : runnerOperation(core, request)),
-          context,
-        ).pipe(
+        return Effect.gen(function* () {
+          const authorized = yield* Effect.promise(() => runnerAuthorized(request, env));
+          if (!authorized) return new Response(null, { status: 401 });
+          return yield* withCore(
+            (core) => (isClaimHead ? core.readRunnerConcurrency() : runnerOperation(core, request)),
+            context,
+          );
+        }).pipe(
           Effect.catch(() => Effect.succeed(new Response(null, { status: 503 }))),
           Effect.catchDefect(() => Effect.succeed(new Response(null, { status: 503 }))),
         );

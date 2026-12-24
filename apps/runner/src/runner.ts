@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Option, Schema } from 'effect';
-import { REVIEW_ATTEMPT_BUDGET_MS, type OperationalLog } from '@compte-rendu/contracts';
+import {
+  REVIEW_ATTEMPT_BUDGET_MS,
+  verifyBearerToken,
+  type OperationalLog,
+} from '@compte-rendu/contracts';
 import { sandboxBackendHealth, type SandboxBackend } from './sandbox-runtime.js';
 import { createRunnerRuntime } from './runner-runtime.js';
 import { createJobRegistry, createJobHandle, type JobHandle } from './job-registry.js';
@@ -88,10 +92,8 @@ export interface RunnerOptions {
   readonly jobHost?: JobHost;
 }
 
-const authorized = (request: Request, token: string | undefined) => {
-  if (token === undefined) return false;
-  return request.headers.get('authorization') === `Bearer ${token}`;
-};
+const authorized = (request: Request, token: string | undefined) =>
+  verifyBearerToken(request.headers.get('authorization'), token);
 
 const jsonResponse = (status: number, value: unknown) =>
   new Response(JSON.stringify(value), {
@@ -529,7 +531,8 @@ export const createRunner = (options: RunnerOptions = {}) => {
   });
 
   const handle = async (request: Request): Promise<Response> => {
-    if (!authorized(request, authToken)) return jsonResponse(401, { error: 'unauthorized' });
+    if (!(await authorized(request, authToken)))
+      return jsonResponse(401, { error: 'unauthorized' });
     const path = new URL(request.url).pathname;
     if (request.method === 'GET' && path === '/maintenance') {
       return jsonResponse(200, maintenanceStatus());
