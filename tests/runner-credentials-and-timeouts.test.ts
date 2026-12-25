@@ -745,12 +745,12 @@ describe('Runner Job HTTP interface', () => {
       process: async (_command, args, options = {}) => {
         commands.push([...args]);
         await writeEvidenceFixture(args, options, resultLine);
-        if (_command === 'git' && args.includes('clone')) {
+        if (_command === 'git' && args.includes('init')) {
           checkoutRoot = args[args.length - 1];
           await mkdir(checkoutRoot, { recursive: true, mode: 0o700 });
         }
         if (args[0] === 'rm' && args[1] === '--force') cleanupEnvironment = options.env;
-        if (_command === 'git' && args.includes('clone')) checkoutEnvironment = options.env;
+        if (_command === 'git' && args.includes('fetch')) checkoutEnvironment = options.env;
         if (args[0] === 'secret' && args[1] === 'set' && args[2] === 'github') {
           const command = args[args.indexOf('--command') + 1];
           if (command?.startsWith("cat '")) {

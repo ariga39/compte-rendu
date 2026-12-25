@@ -715,7 +715,7 @@ describe('Runner concurrency', () => {
       authToken: 'runner-test-token',
       evidenceRoot: sharedEvidenceRoot,
       process: async (_command, args) => {
-        if (args.includes('clone') || args[0] === 'create') started.push(args[0]);
+        if (args.includes('init') || args[0] === 'create') started.push(args[0]);
         return { exitCode: 0, stdout: '', timedOut: false, truncated: false };
       },
     });
@@ -780,7 +780,7 @@ describe('Runner concurrency', () => {
           return new Response(null, { status: 202 });
         },
         process: async (_command, args) => {
-          if (args.includes('clone') || args[0] === 'create')
+          if (args.includes('init') || args[0] === 'create')
             throw new Error('cancelled job executed');
           return { exitCode: 0, stdout: '', timedOut: false, truncated: false };
         },
@@ -1116,7 +1116,7 @@ describe('Runner concurrency', () => {
     let allowClaims = false;
     let existingClaimed = false;
     let claims = 0;
-    let clones = 0;
+    let checkouts = 0;
     const createdSandboxes: string[] = [];
     const callbackBodies: Array<{ runId: string; status: string }> = [];
     let agentsStarted = 0;
@@ -1164,7 +1164,7 @@ describe('Runner concurrency', () => {
         return new Response(null, { status: 202 });
       },
       process: async (command, args, options = {}) => {
-        if (command === 'git' && args.includes('clone')) clones += 1;
+        if (command === 'git' && args.includes('init')) checkouts += 1;
         if (args[0] === 'create') createdSandboxes.push(args[args.indexOf('--name') + 1]);
         if (args[0] === 'exec' && args.includes('--agent')) {
           agentsStarted += 1;
@@ -1222,7 +1222,7 @@ describe('Runner concurrency', () => {
       expect((await waitForTerminal(runner, unrelated.id)).status).toBe('succeeded');
 
       expect(createdSandboxes.some((name) => name.endsWith(contradictory.id))).toBe(false);
-      expect(clones).toBe(2);
+      expect(checkouts).toBe(2);
       expect(callbackBodies).toContainEqual({
         runId: contradictory.runId,
         status: 'aborted',
@@ -1282,9 +1282,9 @@ describe('Runner claim scheduling', () => {
 describe('Runner claim reservations', () => {
   it('reserves only one claim when two completions release together', async () => {
     const root = await mkdtemp(join(tmpdir(), 'compte-rendu-claim-race-'));
-    let releaseClones: () => void = () => {};
-    const cloneGate = new Promise<void>((resolve) => {
-      releaseClones = resolve;
+    let releaseCheckouts: () => void = () => {};
+    const checkoutGate = new Promise<void>((resolve) => {
+      releaseCheckouts = resolve;
     });
     let startupDone = false;
     let measure = false;
@@ -1339,7 +1339,7 @@ describe('Runner claim reservations', () => {
         ),
       process: async (_command, args) => {
         if (args[0] === 'ls') return { exitCode: 0, stdout: '', timedOut: false, truncated: false };
-        if (args.includes('clone')) await cloneGate;
+        if (args.includes('init')) await checkoutGate;
         return { exitCode: 1, stdout: '', timedOut: false, truncated: false };
       },
     });
@@ -1348,7 +1348,7 @@ describe('Runner claim reservations', () => {
         await new Promise((resolve) => setTimeout(resolve, 5));
       expect(startupDone).toBe(true);
       queued.push(queuedJob(1), queuedJob(2));
-      releaseClones();
+      releaseCheckouts();
       for (let i = 0; i < 200 && callbackReleases.length < 2; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 5));
       }

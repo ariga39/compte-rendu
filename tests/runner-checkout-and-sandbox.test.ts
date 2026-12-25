@@ -1,4 +1,7 @@
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { runProcess } from '../apps/runner/src/runner';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -666,9 +669,9 @@ describe('Runner Job HTTP interface', () => {
         },
       },
       process: async (_command, args) => ({
-        exitCode: args.includes('clone') ? 128 : 0,
+        exitCode: args.includes('fetch') ? 128 : 0,
         stdout: '',
-        stderr: args.includes('clone')
+        stderr: args.includes('fetch')
           ? `fatal: unable to access ${repositoryUrl}: connection reset ${repositoryReadToken}`
           : '',
         timedOut: false,
@@ -694,7 +697,7 @@ describe('Runner Job HTTP interface', () => {
     expect(events).toContainEqual(
       expect.objectContaining({
         stage: 'checkout',
-        command: 'clone',
+        command: 'fetch',
         exitCode: 128,
         stderr: 'fatal: unable to access [repository]: connection reset [redacted]',
       }),
@@ -1447,70 +1450,80 @@ describe('Runner Job HTTP interface', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
-  it('fetches the exact admitted head SHA instead of a stale mutable pull request ref', async () => {
-    const baseSha = '1111111111111111111111111111111111111111';
-    const headSha = '2222222222222222222222222222222222222222';
-    const stalePullRequestHead = '8fb71a5da668f89beff853e7b8899a689a6b2401';
-    const resultLine = finalMarkdownJsonl(undefined, 'fixture-session');
-    let fetchArgs: readonly string[] | undefined;
-    let simulatedReviewHead = stalePullRequestHead;
-    const runner = createRunner({
-      evidenceRoot: sharedEvidenceRoot,
-      authToken: 'runner-test-token',
-      process: async (_command, args, options = {}) => {
-        await writeEvidenceFixture(args, options, resultLine);
-        if (_command === 'git' && args.includes('clone')) {
-          await mkdir(args[args.length - 1], { recursive: true, mode: 0o700 });
-        }
-        if (_command === 'git' && args.includes('fetch')) {
-          fetchArgs = args;
-          const reviewHeadRefspec = args.find((value) =>
-            value.endsWith(':refs/remotes/origin/review-head'),
-          );
-          const source = reviewHeadRefspec?.replace(/^\+/, '').split(':')[0];
-          simulatedReviewHead = source === headSha ? headSha : stalePullRequestHead;
-        }
-        return {
-          exitCode: 0,
-          stdout: args.includes('rev-parse')
-            ? `${baseSha}\n${simulatedReviewHead}\n`
-            : args.includes('session')
-              ? '[{"id":"fixture-session"}]\n'
-              : args.includes('export')
-                ? ''
-                : options.captureStdout === true
-                  ? `${resultLine}\n`
-                  : '',
-          timedOut: false,
-          truncated: false,
-        };
-      },
-    });
-
-    const submittedJob = {
-      ...runnerJobFields,
-      runId: 'run-checkout-stale-pull-ref',
-      attempt: 1,
-      repositoryUrl: 'https://github.com/acme/reviewed.git',
-      baseSha,
-      headSha,
-      repositoryReadToken: 'checkout-token-for-test',
-    };
-    runner.enqueue(submittedJob);
-    const id = submittedJob.id;
-
-    const terminal = await waitForTerminal(runner, id);
-    expect(terminal).toMatchObject({
-      status: 'succeeded',
-      sandbox: { cleanup: 'destroyed' },
-    });
-    expect(fetchArgs).toEqual(
-      expect.arrayContaining([
-        `+${baseSha}:refs/remotes/origin/review-base`,
-        `+${headSha}:refs/remotes/origin/review-head`,
-      ]),
-    );
-    expect(fetchArgs).not.toContain(`+refs/pull/42/head:refs/remotes/origin/review-head`);
+  it('delivers the admitted Git history without unrelated branch objects or remote access', async () => {
+    const source = await mkdtemp(join(tmpdir(), 'review-origin-'));
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], {
+        cwd,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      }).trim();
+    try {
+      git(source, 'init', '-q', '-b', 'main');
+      const commit = (name: string) => {
+        git(source, 'commit', '-q', '--allow-empty', '-m', name);
+        return git(source, 'rev-parse', 'HEAD');
+      };
+      const ancestor = commit('ancestor');
+      const baseSha = commit('base');
+      git(source, 'checkout', '-qb', 'feature', ancestor);
+      const headSha = commit('head');
+      git(source, 'checkout', '-qb', 'assets');
+      const unrelated = commit('unrelated');
+      git(source, 'tag', 'assets-tag', unrelated);
+      git(source, 'update-ref', 'refs/pull/42/head', unrelated);
+      const repositoryUrl = 'https://github.com/acme/reviewed.git';
+      let delivered;
+      const runner = createRunner({
+        evidenceRoot: sharedEvidenceRoot,
+        authToken: 'runner-test-token',
+        process: async (command, args, options) => {
+          if (command === 'git')
+            return runProcess(
+              command,
+              args.map((arg) => (arg === repositoryUrl ? pathToFileURL(source).href : arg)),
+              options,
+            );
+          if (args[0] === 'create') {
+            const cwd = args.at(-2)!;
+            delivered = {
+              head: git(cwd, 'rev-parse', 'HEAD'),
+              mergeBase: git(cwd, 'merge-base', baseSha, headSha),
+              remote: git(cwd, 'remote'),
+              objects: git(
+                cwd,
+                'cat-file',
+                '--batch-all-objects',
+                '--batch-check=%(objectname)',
+              ).split('\n'),
+            };
+          }
+          return {
+            exitCode: args[0] === 'create' ? 1 : 0,
+            stdout: '',
+            timedOut: false,
+            truncated: false,
+          };
+        },
+      });
+      runner.enqueue({
+        ...runnerJobFields,
+        runId: 'run-targeted-fetch',
+        attempt: 1,
+        repositoryUrl,
+        baseSha,
+        headSha,
+      });
+      await waitForTerminal(runner, runnerJobFields.id);
+      expect(delivered).toEqual({
+        head: headSha,
+        mergeBase: ancestor,
+        remote: '',
+        objects: expect.not.arrayContaining([unrelated]),
+      });
+    } finally {
+      await rm(source, { recursive: true, force: true });
+    }
   });
   it('fails before the agent when checkout reports the wrong immutable head SHA', async () => {
     const runner = createRunner({
