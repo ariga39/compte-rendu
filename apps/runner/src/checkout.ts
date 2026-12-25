@@ -8,7 +8,7 @@ const askpassScript =
   '#!/bin/sh\ncase "$1" in *[Uu]sername*) printf %s x-access-token ;; *) printf %s "$CHECKOUT_TOKEN" ;; esac\n';
 
 /**
- * Clones the immutable base/head revisions into a fresh host directory and
+ * Fetches the immutable base/head revisions into a fresh host directory and
  * verifies the merge base. Returns `undefined` when the checkout cannot prove
  * the exact admitted revisions; the caller fails the job as a checkout
  * failure.
@@ -31,27 +31,16 @@ export const prepareCheckout = async (
     GIT_LFS_SKIP_SMUDGE: '1',
     GIT_TERMINAL_PROMPT: '0',
   };
-  const clone = await runTracked(
+  const init = await runTracked(
     job,
     'git',
-    [
-      '-c',
-      'core.hooksPath=/dev/null',
-      '-c',
-      'submodule.recurse=false',
-      '-c',
-      'filter.lfs.smudge=:',
-      'clone',
-      '--quiet',
-      '--no-checkout',
-      '--no-recurse-submodules',
-      job.input.repositoryUrl,
-      checkoutPath,
-    ],
+    ['init', '--quiet', '--template=', checkoutPath],
     { env },
-    { stage: 'checkout', command: 'clone' },
+    { stage: 'checkout', command: 'init' },
   );
-  if (clone.exitCode !== 0 || clone.timedOut) return undefined;
+  if (init.exitCode !== 0 || init.timedOut) return undefined;
+  // Fetch both histories for merge-base without downloading other branches
+  // or persisting the repository URL in a remote or FETCH_HEAD.
   const fetch = await runTracked(
     job,
     'git',
@@ -66,7 +55,8 @@ export const prepareCheckout = async (
       '--quiet',
       '--no-tags',
       '--no-recurse-submodules',
-      'origin',
+      '--no-write-fetch-head',
+      job.input.repositoryUrl,
       `+${job.input.baseSha}:refs/remotes/origin/review-base`,
       `+${job.input.headSha}:refs/remotes/origin/review-head`,
     ],
@@ -131,14 +121,6 @@ export const prepareCheckout = async (
   if (mergeBase.exitCode !== 0 || mergeBase.timedOut || mergeBase.truncated) return undefined;
   const mergeBaseSha = mergeBase.stdout.trim();
   if (!/^[0-9a-f]{40}$/i.test(mergeBaseSha)) return undefined;
-  const removeRemote = await runTracked(
-    job,
-    'git',
-    ['-C', checkoutPath, 'remote', 'remove', 'origin'],
-    { env },
-    { stage: 'checkout', command: 'remove-remote' },
-  );
-  if (removeRemote.exitCode !== 0) return undefined;
   const removeAskpass = await runTracked(
     job,
     'git',

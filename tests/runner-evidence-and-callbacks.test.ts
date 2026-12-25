@@ -630,7 +630,7 @@ describe('Runner Job HTTP interface', () => {
         authToken: 'runner-test-token',
         evidenceRoot,
         process: async (_command, args) => ({
-          exitCode: args.includes('clone') ? 1 : 0,
+          exitCode: args.includes('fetch') ? 1 : 0,
           stdout: '',
           timedOut: false,
           truncated: false,
