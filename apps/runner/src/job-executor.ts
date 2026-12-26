@@ -180,7 +180,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       // Phase 2: checkout and merge-base verification.
       update(job, { status: 'running', stage: 'checkout' });
       job.progress?.stage('checkout');
-      const mergeBaseSha = await prepareCheckout(job, commands);
+      const mergeBaseSha = await prepareCheckout(job, commands, evidenceRoot);
       if (job.abortRequested) return;
       if (job.deadlineAt <= Date.now()) {
         failure = deadlineFailure(job);

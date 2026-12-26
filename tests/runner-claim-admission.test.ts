@@ -1116,7 +1116,6 @@ describe('Runner concurrency', () => {
     let allowClaims = false;
     let existingClaimed = false;
     let claims = 0;
-    let checkouts = 0;
     const createdSandboxes: string[] = [];
     const callbackBodies: Array<{ runId: string; status: string }> = [];
     let agentsStarted = 0;
@@ -1163,8 +1162,7 @@ describe('Runner concurrency', () => {
         }
         return new Response(null, { status: 202 });
       },
-      process: async (command, args, options = {}) => {
-        if (command === 'git' && args.includes('init')) checkouts += 1;
+      process: async (_command, args, options = {}) => {
         if (args[0] === 'create') createdSandboxes.push(args[args.indexOf('--name') + 1]);
         if (args[0] === 'exec' && args.includes('--agent')) {
           agentsStarted += 1;
@@ -1222,7 +1220,7 @@ describe('Runner concurrency', () => {
       expect((await waitForTerminal(runner, unrelated.id)).status).toBe('succeeded');
 
       expect(createdSandboxes.some((name) => name.endsWith(contradictory.id))).toBe(false);
-      expect(checkouts).toBe(2);
+      expect(createdSandboxes).toHaveLength(2);
       expect(callbackBodies).toContainEqual({
         runId: contradictory.runId,
         status: 'aborted',
