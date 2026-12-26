@@ -5,6 +5,7 @@ import {
   FrozenRouteEffort,
   ReviewModelSelection,
   readBoundedRequestBody,
+  verifyBearerToken,
   type RouteEffortOption,
 } from '@compte-rendu/contracts';
 import type { CoreWorkerEnv } from './core-worker';
@@ -188,11 +189,14 @@ export const handleReviewConfiguration = (
   database: D1DatabaseLike,
   operatorToken: string | undefined,
   relay?: CatalogReader,
-): Effect.Effect<Response> => {
-  if (!operatorToken?.trim() || request.headers.get('authorization') !== `Bearer ${operatorToken}`)
-    return Effect.succeed(response({ error: 'unauthorized' }, 401));
-  return applyReviewConfiguration(request, database, relay);
-};
+): Effect.Effect<Response> =>
+  Effect.gen(function* () {
+    const authorized = yield* Effect.promise(() =>
+      verifyBearerToken(request.headers.get('authorization'), operatorToken),
+    );
+    if (!authorized) return response({ error: 'unauthorized' }, 401);
+    return yield* applyReviewConfiguration(request, database, relay);
+  });
 
 export const applyReviewConfiguration = (
   request: Request,

@@ -1,7 +1,11 @@
 import { createServer } from 'node:http';
 import { chmod } from 'node:fs/promises';
 import { Option, Schema } from 'effect';
-import { REVIEW_ATTEMPT_BUDGET_MS, RunnerJobInput } from '@compte-rendu/contracts';
+import {
+  REVIEW_ATTEMPT_BUDGET_MS,
+  RunnerJobInput,
+  verifyBearerToken,
+} from '@compte-rendu/contracts';
 import {
   HostedWorkerInput,
   toHostedJobState,
@@ -88,40 +92,48 @@ export const runHostedJobWorker = async (): Promise<void> => {
   });
 
   const server = createServer((request, response) => {
-    const authorized = request.headers.authorization === `Bearer ${payload.controlToken}`;
-    if (!authorized) {
-      response.statusCode = 401;
-      response.end();
-      return;
-    }
-    if (request.method === 'GET' && request.url === '/status') {
-      const body = json(200, status());
-      response.statusCode = body.status;
-      response.setHeader('content-type', 'application/json; charset=utf-8');
-      response.end(body.body);
-      return;
-    }
-    if (request.method === 'POST' && request.url === '/cancel') {
-      const terminal =
-        handle.state.status === 'succeeded' ||
-        handle.state.status === 'failed' ||
-        handle.state.status === 'aborted';
-      if (terminal) {
+    void (async () => {
+      const authorized = await verifyBearerToken(
+        request.headers.authorization,
+        payload.controlToken,
+      );
+      if (!authorized) {
+        response.statusCode = 401;
+        response.end();
+        return;
+      }
+      if (request.method === 'GET' && request.url === '/status') {
         const body = json(200, status());
         response.statusCode = body.status;
         response.setHeader('content-type', 'application/json; charset=utf-8');
         response.end(body.body);
         return;
       }
-      handle.abort();
-      const body = json(202, { status: 'stop requested' });
-      response.statusCode = body.status;
-      response.setHeader('content-type', 'application/json; charset=utf-8');
-      response.end(body.body);
-      return;
-    }
-    response.statusCode = 404;
-    response.end();
+      if (request.method === 'POST' && request.url === '/cancel') {
+        const terminal =
+          handle.state.status === 'succeeded' ||
+          handle.state.status === 'failed' ||
+          handle.state.status === 'aborted';
+        if (terminal) {
+          const body = json(200, status());
+          response.statusCode = body.status;
+          response.setHeader('content-type', 'application/json; charset=utf-8');
+          response.end(body.body);
+          return;
+        }
+        handle.abort();
+        const body = json(202, { status: 'stop requested' });
+        response.statusCode = body.status;
+        response.setHeader('content-type', 'application/json; charset=utf-8');
+        response.end(body.body);
+        return;
+      }
+      response.statusCode = 404;
+      response.end();
+    })().catch(() => {
+      if (!response.headersSent) response.statusCode = 500;
+      if (!response.writableEnded) response.end();
+    });
   });
 
   const baseRecord = {
