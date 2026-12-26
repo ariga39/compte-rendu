@@ -130,6 +130,16 @@ export const createCommandRunner = ({
       result = await executeProcess(command, args, {
         ...processOptions,
         captureStderr: processOptions.captureStderr ?? diagnostic !== undefined,
+        ...(diagnostic?.includeStderr
+          ? {
+              maxBytes: processOptions.maxBytes ?? MAX_DIAGNOSTIC_STDERR_BYTES,
+              stderrRedactions: [
+                ...jobCredentialValues(job),
+                job.input.repositoryUrl,
+                ...(processOptions.stderrRedactions ?? []),
+              ],
+            }
+          : {}),
         timeoutMs: Math.max(
           1,
           Math.min(processOptions.timeoutMs ?? ARCHIVE_COMMAND_TIMEOUT_MS, remaining),
@@ -138,7 +148,10 @@ export const createCommandRunner = ({
     } catch (error) {
       result = processFailure(error);
     }
-    if (diagnostic !== undefined) await recordCommand(job, diagnostic, result);
+    if (diagnostic !== undefined) {
+      const failed = result.exitCode !== 0 || result.timedOut || result.streamError === true;
+      await recordCommand(job, diagnostic, failed ? result : { ...result, stderr: '' });
+    }
     return result;
   };
 

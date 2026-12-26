@@ -6,6 +6,7 @@ import {
   createRunner,
   finalMarkdownJsonl,
   runAgentScenario,
+  runProcess,
   runnerJobFields,
   sessionExportJson,
   sharedEvidenceRoot,
@@ -576,17 +577,54 @@ describe('Runner Job HTTP interface', () => {
       await rm(evidenceRoot, { recursive: true, force: true });
     }
   });
-  it('reports incomplete evidence as its own failure when archiving fails', async () => {
+  it.each([
+    ['data', 'recovers'],
+    ['state', 'times out once'],
+    ['data', 'fails permanently'],
+  ])('handles a partial %s archive when the copy %s', async (tree, outcome) => {
+    let interrupted = false;
+    const events: unknown[] = [];
     const baseSha = '1111111111111111111111111111111111111111';
     const headSha = '2222222222222222222222222222222222222222';
     const resultLine = finalMarkdownJsonl(undefined, 'archive-failure-session');
     const runner = createRunner({
       evidenceRoot: sharedEvidenceRoot,
+      log: {
+        record: async (event) => {
+          events.push(event);
+        },
+      },
       authToken: 'runner-test-token',
       process: async (_command, args, options = {}) => {
+        if (
+          args[0] === 'cp' &&
+          args[1].endsWith('/' + tree) &&
+          (!interrupted || outcome === 'fails permanently')
+        ) {
+          interrupted = true;
+          await mkdir(args[2], { recursive: true });
+          await writeFile(join(args[2], 'partial.out'), 'incomplete');
+          if (outcome === 'times out once')
+            return { exitCode: 0, timedOut: true, stdout: '', truncated: false };
+          return runProcess(
+            'sh',
+            [
+              '-c',
+              'printf "%s" "$1" >&2; exit 1',
+              'cp',
+              'copy interrupted ' +
+                runnerJobFields.repositoryReadToken +
+                ' ' +
+                submittedJob.repositoryUrl +
+                ' ' +
+                'x'.repeat(5000),
+            ],
+            options,
+          );
+        }
         await writeEvidenceFixture(args, options, resultLine);
         return {
-          exitCode: args[0] === 'cp' ? 1 : 0,
+          exitCode: 0,
           stdout: args.includes('rev-parse')
             ? `${baseSha}\n${headSha}\n`
             : args.includes('session')
@@ -613,6 +651,38 @@ describe('Runner Job HTTP interface', () => {
     const id = submittedJob.id;
 
     const terminal = await waitForTerminal(runner, id);
+    if (outcome === 'times out once') {
+      expect(events).toContainEqual(
+        expect.objectContaining({ command: 'archive-opencode-state', timedOut: true }),
+      );
+    } else {
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          command: 'archive-opencode-data',
+          exitCode: 1,
+          stderrTruncated: true,
+          stderr: expect.stringMatching(/^copy interrupted \[redacted\] /),
+        }),
+      );
+      expect(JSON.stringify(events)).not.toContain(runnerJobFields.repositoryReadToken);
+      expect(JSON.stringify(events)).not.toContain(submittedJob.repositoryUrl);
+      expect(JSON.stringify(events)).not.toContain('x'.repeat(4097));
+    }
+    if (outcome !== 'fails permanently') {
+      expect(terminal).toMatchObject({
+        status: 'succeeded',
+        evidence: { status: 'complete' },
+        sandbox: { cleanup: 'destroyed' },
+      });
+      const destination = join(
+        sharedEvidenceRoot,
+        terminal.evidenceId as string,
+        'opencode-' + tree,
+      );
+      expect(await readdir(destination)).not.toContain('partial.out');
+      expect(await readFile(join(destination, 'opencode.db'), 'utf8')).toBe('db');
+      return;
+    }
     expect(terminal).toMatchObject({
       status: 'failed',
       failure: { reason: 'evidence' },

@@ -51,6 +51,12 @@ forwarded callback but preserves Core's status code without its private body, so
 an operator-visible 409 stale attempt is not retried as a transient 503. The same
 status preservation applies to the single best-effort evidence upload.
 
+Before Sandbox destruction, Runner retries a failed local evidence copy once
+within the existing archive deadline. It clears the partial destination before
+retrying and logs up to 4 KiB of redacted stderr for each failed copy. The
+review itself is never rerun by this retry. Missing required local evidence
+still blocks publication. Child session exports remain best effort.
+
 Runner uploads readable private diagnostics separately to the authenticated
 `POST /runner-evidence` route. Core bounds the request at 32 MiB, requires the
 exact D1 run/job/attempt owner, and writes an immutable content-addressed archive
