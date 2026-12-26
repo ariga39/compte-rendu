@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { runProcess } from '../apps/runner/src/runner';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -1450,8 +1451,11 @@ describe('Runner Job HTTP interface', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
-  it('delivers the admitted Git history without unrelated branch objects or remote access', async () => {
-    const source = await mkdtemp(join(tmpdir(), 'review-origin-'));
+  it('reuses Git objects across jobs but delivers only the admitted histories', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'review-origin-'));
+    const source = await mkdtemp(join(root, 'source-'));
+    const trace = join(root, 'remote.pack');
+    const evidenceRoot = join(root, 'runner');
     const git = (cwd: string, ...args: string[]) =>
       execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], {
         cwd,
@@ -1464,6 +1468,8 @@ describe('Runner Job HTTP interface', () => {
         git(source, 'commit', '-q', '--allow-empty', '-m', name);
         return git(source, 'rev-parse', 'HEAD');
       };
+      await writeFile(join(source, 'asset'), randomBytes(16 * 1024));
+      git(source, 'add', 'asset');
       const ancestor = commit('ancestor');
       const baseSha = commit('base');
       git(source, 'checkout', '-qb', 'feature', ancestor);
@@ -1473,56 +1479,91 @@ describe('Runner Job HTTP interface', () => {
       git(source, 'tag', 'assets-tag', unrelated);
       git(source, 'update-ref', 'refs/pull/42/head', unrelated);
       const repositoryUrl = 'https://github.com/acme/reviewed.git';
-      let delivered;
-      const runner = createRunner({
-        evidenceRoot: sharedEvidenceRoot,
-        authToken: 'runner-test-token',
-        process: async (command, args, options) => {
-          if (command === 'git')
-            return runProcess(
-              command,
-              args.map((arg) => (arg === repositoryUrl ? pathToFileURL(source).href : arg)),
-              options,
-            );
-          if (args[0] === 'create') {
-            const cwd = args.at(-2)!;
-            delivered = {
-              head: git(cwd, 'rev-parse', 'HEAD'),
-              mergeBase: git(cwd, 'merge-base', baseSha, headSha),
-              remote: git(cwd, 'remote'),
-              objects: git(
-                cwd,
-                'cat-file',
-                '--batch-all-objects',
-                '--batch-check=%(objectname)',
-              ).split('\n'),
+      const review = async (target: string, instance = evidenceRoot) => {
+        let delivered;
+        const runner = createRunner({
+          evidenceRoot: instance,
+          authToken: 'runner-test-token',
+          process: async (command, args, options) => {
+            if (command === 'git')
+              return runProcess(
+                command,
+                args.map((arg) => (arg === repositoryUrl ? pathToFileURL(source).href : arg)),
+                args.includes(repositoryUrl)
+                  ? { ...options, env: { ...options?.env, GIT_TRACE_PACKFILE: trace } }
+                  : options,
+              );
+            if (args[0] === 'create') {
+              const cwd = args.at(-2)!;
+              delivered = {
+                head: git(cwd, 'rev-parse', 'HEAD'),
+                mergeBase: git(cwd, 'merge-base', baseSha, headSha),
+                remote: git(cwd, 'remote'),
+                fetchHead: (await readdir(join(cwd, '.git'))).includes('FETCH_HEAD'),
+                cachePathLeaked: git(cwd, 'reflog', 'show', '--all').includes(evidenceRoot),
+                alternates: (await readdir(join(cwd, '.git', 'objects', 'info'))).includes(
+                  'alternates',
+                ),
+                objects: git(
+                  cwd,
+                  'cat-file',
+                  '--batch-all-objects',
+                  '--batch-check=%(objectname)',
+                ).split('\n'),
+              };
+            }
+            return {
+              exitCode: args[0] === 'create' ? 1 : 0,
+              stdout: '',
+              timedOut: false,
+              truncated: false,
             };
-          }
-          return {
-            exitCode: args[0] === 'create' ? 1 : 0,
-            stdout: '',
-            timedOut: false,
-            truncated: false,
-          };
-        },
-      });
-      runner.enqueue({
-        ...runnerJobFields,
-        runId: 'run-targeted-fetch',
-        attempt: 1,
-        repositoryUrl,
-        baseSha,
-        headSha,
-      });
-      await waitForTerminal(runner, runnerJobFields.id);
+          },
+        });
+        runner.enqueue({
+          ...runnerJobFields,
+          runId: 'run-targeted-fetch',
+          attempt: 1,
+          repositoryUrl,
+          baseSha,
+          headSha: target,
+        });
+        const terminal = await waitForTerminal(runner, runnerJobFields.id);
+        return { delivered, terminal };
+      };
+      expect((await review(unrelated)).delivered).toMatchObject({ head: unrelated });
+      const coldBytes = (await stat(trace)).size;
+      expect(coldBytes).toBeGreaterThan(16 * 1024);
+      await writeFile(trace, '');
+      const { delivered } = await review(headSha);
+      expect((await stat(trace)).size).toBe(0);
       expect(delivered).toEqual({
         head: headSha,
         mergeBase: ancestor,
         remote: '',
+        fetchHead: false,
+        alternates: false,
+        cachePathLeaked: false,
         objects: expect.not.arrayContaining([unrelated]),
       });
+      git(source, 'checkout', '-q', 'feature');
+      const next = commit('incremental');
+      expect((await review(next)).delivered).toMatchObject({ head: next });
+      const incrementalBytes = (await stat(trace)).size;
+      expect(incrementalBytes).toBeGreaterThan(0);
+      expect(incrementalBytes).toBeLessThan(16 * 1024);
+      await writeFile(trace, '');
+      expect((await review(next, join(root, 'other-instance'))).delivered).toMatchObject({
+        head: next,
+      });
+      expect((await stat(trace)).size).toBeGreaterThan(16 * 1024);
+      await rename(source, join(root, 'offline'));
+      expect(await review(headSha)).toMatchObject({
+        delivered: undefined,
+        terminal: { status: 'failed', failure: { reason: 'checkout' } },
+      });
     } finally {
-      await rm(source, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
   it('fails before the agent when checkout reports the wrong immutable head SHA', async () => {

@@ -1,6 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { CommandRunner } from './execution-commands.js';
 import type { ExecutionJob } from './execution-job.js';
 
@@ -16,6 +19,7 @@ const askpassScript =
 export const prepareCheckout = async (
   job: ExecutionJob,
   { runTracked }: Pick<CommandRunner, 'runTracked'>,
+  instanceRoot: string,
 ): Promise<string | undefined> => {
   const root = await mkdtemp(join(tmpdir(), 'compte-rendu-review-'));
   job.checkoutRoot = root;
@@ -24,46 +28,85 @@ export const prepareCheckout = async (
   await writeFile(askpassPath, askpassScript, { mode: 0o700 });
   const env = {
     ...process.env,
-    CHECKOUT_TOKEN: job.input.repositoryReadToken,
-    GIT_ASKPASS: askpassPath,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_LFS_SKIP_SMUDGE: '1',
     GIT_TERMINAL_PROMPT: '0',
   };
-  const init = await runTracked(
-    job,
-    'git',
-    ['init', '--quiet', '--template=', checkoutPath],
-    { env },
-    { stage: 'checkout', command: 'init' },
-  );
-  if (init.exitCode !== 0 || init.timedOut) return undefined;
-  // Fetch both histories for merge-base without downloading other branches
-  // or persisting the repository URL in a remote or FETCH_HEAD.
-  const fetch = await runTracked(
-    job,
-    'git',
-    [
-      '-C',
-      checkoutPath,
-      '-c',
-      'core.hooksPath=/dev/null',
-      '-c',
-      'submodule.recurse=false',
+  const remoteEnv = {
+    ...env,
+    CHECKOUT_TOKEN: job.input.repositoryReadToken,
+    GIT_ASKPASS: askpassPath,
+  };
+  const git = async (command: string, args: string[], environment: NodeJS.ProcessEnv = env) => {
+    const result = await runTracked(
+      job,
+      'git',
+      args,
+      { env: environment },
+      { stage: 'checkout', command },
+    );
+    return result.exitCode === 0 && !result.timedOut;
+  };
+  const { repositoryUrl, baseSha, headSha, pullRequestNumber } = job.input;
+  if (!(await git('init', ['init', '--quiet', '--template=', checkoutPath]))) return undefined;
+  const cacheRoot = join(instanceRoot, '.git-cache');
+  const cache = join(cacheRoot, createHash('sha256').update(repositoryUrl).digest('hex'));
+  if (!existsSync(cache)) {
+    await mkdir(cacheRoot, { recursive: true, mode: 0o700 });
+    // Detached workers can race the first checkout. Publish only a complete repository.
+    const staging = await mkdtemp(join(cacheRoot, 'init-'));
+    try {
+      if (!(await git('init-cache', ['init', '--bare', '--quiet', '--template=', staging])))
+        return undefined;
+      try {
+        await rename(staging, cache);
+      } catch (error) {
+        if (!['ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? ''))
+          throw error;
+      }
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+  }
+  const fetch = (directory: string, source: string, refs: string) => [
+    '-C',
+    directory,
+    '-c',
+    'core.logAllRefUpdates=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'submodule.recurse=false',
+    'fetch',
+    '--quiet',
+    '--no-tags',
+    '--no-recurse-submodules',
+    '--no-write-fetch-head',
+    source,
+    `+${baseSha}:${refs}/review-base`,
+    `+${headSha}:${refs}/review-head`,
+  ];
+  // A SHA-only fetch can skip the transport entirely on a warm cache.
+  if (!(await git('verify-access', ['ls-remote', '--exit-code', repositoryUrl, 'HEAD'], remoteEnv)))
+    return undefined;
+  if (
+    !(await git(
       'fetch',
-      '--quiet',
-      '--no-tags',
-      '--no-recurse-submodules',
-      '--no-write-fetch-head',
-      job.input.repositoryUrl,
-      `+${job.input.baseSha}:refs/remotes/origin/review-base`,
-      `+${job.input.headSha}:refs/remotes/origin/review-head`,
-    ],
-    { env },
-    { stage: 'checkout', command: 'fetch' },
-  );
-  if (fetch.exitCode !== 0 || fetch.timedOut) return undefined;
+      fetch(cache, repositoryUrl, `refs/reviews/${pullRequestNumber}`),
+      remoteEnv,
+    ))
+  )
+    return undefined;
+
+  // Transfer only reachable objects. Never mount the cache or share its object store.
+  if (
+    !(await git(
+      'materialize',
+      fetch(checkoutPath, pathToFileURL(cache).href, 'refs/remotes/origin'),
+    ))
+  )
+    return undefined;
   const checkout = await runTracked(
     job,
     'git',

@@ -119,6 +119,19 @@ work around that sanitization by logging request bodies, git URLs with
 credentials, Sandbox files, OpenCode stdout/stderr, model prompts, or session
 artifacts.
 
+Runner stores a private bare Git cache under `.git-cache/` in each instance's
+evidence root, keyed by the repository URL's SHA-256 digest. Treat this directory
+as sensitive repository data. It retains the latest fetched base and head per PR
+across jobs and releases. Each checkout checks remote access, fetches the admitted
+SHAs into the cache, and transfers only their histories into an independent
+Sandbox checkout. The cache is never mounted in the Sandbox or uploaded as job
+evidence. Simultaneous first fetches can each download the same objects.
+
+To reclaim space, recover from cache corruption or purge a removed repository,
+drain the Runner and wait for active jobs to finish. Remove only the affected
+cache directory, or clear `.git-cache/` to reset all repositories in that
+instance. Resume claims. The next checkout downloads the required histories again.
+
 For a self-hosted Runner, read its systemd journal and the installation’s relay D1 request records. Use an explicit UTC time window and retain the job/run IDs:
 
 ```sh
