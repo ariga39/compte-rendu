@@ -1,6 +1,7 @@
 import type { OperationalLog } from '@compte-rendu/contracts';
 import { chmod, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { createRunnerScmFactory } from './scm-adapter.js';
 import { prepareCheckout } from './checkout.js';
 import { createCommandRunner } from './execution-commands.js';
 import {
@@ -25,8 +26,6 @@ import { createBestEffortLog } from './operational-log.js';
 import { dedupedRoutes } from './opencode-multi-review.js';
 import type { RunnerFailureCauseValue } from './opencode-config.js';
 import { createProgressReporter } from './progress-reporter.js';
-import type { ReadTokenClient } from './read-token-client.js';
-import { createReadTokenLease } from './read-token-lease.js';
 import { currentIso } from './runner-clock.js';
 import { stop } from './runner-process.js';
 import { sandboxResourceName } from './sandbox-resource-name.js';
@@ -35,6 +34,7 @@ import type { RunnerProcess, SandboxBackend } from './sandbox-runtime.js';
 export type { JobExecutionInput } from './execution-job.js';
 
 export interface JobExecutorDependencies {
+  readonly createScm: ReturnType<typeof createRunnerScmFactory>;
   readonly backend: SandboxBackend;
   readonly process: RunnerProcess;
   readonly evidenceRoot: string;
@@ -50,7 +50,6 @@ export interface JobExecutorDependencies {
   readonly progressFetch: typeof fetch;
   readonly grants: GrantRevoker;
   readonly llmServiceClient: LlmServiceClient;
-  readonly readTokenClient?: ReadTokenClient | undefined;
   readonly serviceBaseUrl: URL;
   readonly modelResource: string;
   readonly log?: OperationalLog | undefined;
@@ -81,7 +80,6 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
     progressFetch,
     grants: grantRevoker,
     llmServiceClient,
-    readTokenClient,
     serviceBaseUrl,
     modelResource,
     log,
@@ -130,7 +128,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
     requestNextJob,
   };
 
-  const executeJob = async (job: ExecutionJob) => {
+  const executeJob = async (job: ExecutionJob, signal: AbortSignal) => {
     const evidenceId = job.state.evidenceId ?? job.id;
     const evidencePath = join(evidenceRoot, evidenceId);
     const multiConfiguration = job.input.reviewConfiguration;
@@ -160,27 +158,29 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
         cleanup: { status: 'pending' },
       });
       if (job.abortRequested) return;
-      await job.readToken?.ensureFresh();
+      await job.scm?.lease?.ensureFresh();
       if (job.deadlineAt <= Date.now()) {
         failure = deadlineFailure(job);
         return;
       }
       // Managed execution never infers a default route: Core must have
       // materialized the frozen selection at admission. Fail before checkout.
-      if (multiSelection === undefined) {
+      if (multiSelection === undefined || !job.scm) {
         failure = { reason: 'configuration' };
         return;
       }
-      const executionRoutes =
-        multiSelection === undefined
-          ? []
-          : directExecution
-            ? [multiSelection.reviewers[0]!]
-            : dedupedRoutes(multiSelection);
+      const executionRoutes = directExecution
+        ? [multiSelection.reviewers[0]!]
+        : dedupedRoutes(multiSelection);
       // Phase 2: checkout and merge-base verification.
       update(job, { status: 'running', stage: 'checkout' });
       job.progress?.stage('checkout');
-      const mergeBaseSha = await prepareCheckout(job, commands, evidenceRoot);
+      const mergeBaseSha = await prepareCheckout(
+        job,
+        commands,
+        evidenceRoot,
+        job.scm.checkoutSource,
+      );
       if (job.abortRequested) return;
       if (job.deadlineAt <= Date.now()) {
         failure = deadlineFailure(job);
@@ -190,7 +190,18 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
         failure = { reason: 'checkout' };
         return;
       }
-      await job.readToken?.ensureFresh();
+      let context;
+      try {
+        context = await job.scm.prepareContext(
+          job.checkoutRoot!,
+          AbortSignal.any([signal, AbortSignal.timeout(job.deadlineAt - Date.now())]),
+        );
+      } catch {
+        failure = job.deadlineAt <= Date.now() ? deadlineFailure(job) : { reason: 'checkout' };
+        return;
+      }
+      if (job.abortRequested) return;
+      await job.scm.lease?.ensureFresh();
       if (job.deadlineAt <= Date.now()) {
         failure = deadlineFailure(job);
         return;
@@ -211,6 +222,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
         commands,
         evidencePath,
         mergeBaseSha,
+        context,
         serviceBaseUrl,
         modelResource,
       });
@@ -243,22 +255,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
   };
 
   const execute = async (input: JobExecutionInput, handle: JobHandle) => {
-    const admittedAt = Date.now();
     const claimDeadlineAt = input.claimDeadlineAt ?? handle.claimDeadlineAt;
-    const credentialDeadlineAt =
-      input.repositoryReadTokenExpiresAt === undefined
-        ? undefined
-        : input.repositoryReadTokenExpiresAt - 60 * 1000;
-    const rotatingCredential =
-      readTokenClient !== undefined &&
-      input.repositoryReadTokenExpiresAt !== undefined &&
-      input.repositoryReadTokenExpiresAt > admittedAt;
-    const deadlineLimit =
-      !rotatingCredential &&
-      credentialDeadlineAt !== undefined &&
-      credentialDeadlineAt < claimDeadlineAt
-        ? 'credential'
-        : 'claim';
     const job: ExecutionJob = {
       handle,
       state: handle.state,
@@ -277,10 +274,8 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       childSessionIds: [],
       stageRuns: [],
       claimDeadlineAt,
-      deadlineAt: rotatingCredential
-        ? claimDeadlineAt
-        : Math.min(claimDeadlineAt, credentialDeadlineAt ?? Number.POSITIVE_INFINITY),
-      deadlineLimit,
+      deadlineAt: claimDeadlineAt,
+      deadlineLimit: 'claim',
       processCredentialValues: [],
     };
     const stopExecution = () => {
@@ -290,19 +285,10 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
         setTimeout(() => stop(child, 'SIGKILL'), 5_000);
       }
     };
-    job.readToken = createReadTokenLease({
-      identity: { runId: input.runId, jobId: handle.id, attempt: input.attempt },
-      initialToken: input.repositoryReadToken,
-      initialExpiresAt: input.repositoryReadTokenExpiresAt,
+    job.scm = deps.createScm(input, {
       claimDeadlineAt,
-      enabled: rotatingCredential,
-      client: readTokenClient,
       sandbox: () => job.sandbox,
       host: {
-        updateToken: (token, expiresAt) => {
-          job.input.repositoryReadToken = token;
-          job.input.repositoryReadTokenExpiresAt = expiresAt;
-        },
         applyFallback: (fallbackAt) => {
           if (fallbackAt < job.deadlineAt) {
             job.deadlineAt = fallbackAt;
@@ -315,6 +301,11 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
         },
       },
     });
+    const credentialDeadline = job.scm?.credentialDeadlineAt;
+    if (credentialDeadline !== undefined && credentialDeadline < job.deadlineAt) {
+      job.deadlineAt = credentialDeadline;
+      job.deadlineLimit = 'credential';
+    }
     job.progress = createProgressReporter({
       identity: { id: handle.id, runId: input.runId, attempt: input.attempt },
       callbackUrl,
@@ -322,18 +313,21 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       fetch: progressFetch,
       runtime: () => job.sandbox?.metadata.runtime ?? sandboxBackend.kind,
     });
+    const controller = new AbortController();
     handle.setAbortHandler(() => {
-      job.readToken?.stop();
+      controller.abort();
+      job.scm?.lease?.stop();
       stopExecution();
       void revokeJobGrant(job, { grants: grantRevoker, llmServiceClient }).catch(() => undefined);
     });
-    job.readToken.start();
+    job.scm?.lease?.start();
     try {
-      await executeJob(job);
+      await executeJob(job, controller.signal);
     } finally {
       handle.setAbortHandler(undefined);
-      job.readToken?.stop();
-      job.readToken?.clearSecrets();
+      job.scm?.lease?.stop();
+      job.scm?.lease?.clearSecrets();
+      job.scm = undefined;
       job.progress?.stop();
       job.grantToken = '';
       job.processCredentialValues.length = 0;

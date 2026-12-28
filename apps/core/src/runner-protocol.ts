@@ -518,6 +518,8 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
 
   const handleRunnerReadToken = (request: Request) =>
     Effect.gen(function* () {
+      const mint = scm.renewRunnerReadToken;
+      if (!mint) return new Response(null, { status: 404 });
       const body = yield* port(() =>
         readBoundedRequestBytes(request, MAX_READ_TOKEN_REQUEST_BYTES),
       );
@@ -543,8 +545,6 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
         return new Response(null, { status: 409 });
       }
 
-      const mint = scm.renewRunnerReadToken;
-      if (!mint) return new Response(null, { status: 503 });
       const grant = yield* port(() =>
         mint({
           installationId: initial.outcome.installationId,
@@ -712,12 +712,10 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           resetDiagnostics = prepared.error;
           return yield* Effect.fail(prepared.error);
         }
-        const { repositoryUrl, repositoryName, readGrant } = prepared;
         const claimedAtMillis = epochMilliseconds(claimedAt);
-        const readTokenExpiresAt = epochMilliseconds(readGrant.expiresAt);
-        if (claimedAtMillis === undefined || readTokenExpiresAt === undefined) {
+        if (claimedAtMillis === undefined || prepared.kind === 'invalidConfiguration') {
           preparationFailure = { phase: 'scheduling', reason: 'configuration' };
-          return yield* Effect.fail(new Error('Claim or read token timestamp is invalid'));
+          return yield* Effect.fail(new Error('Claim configuration is invalid'));
         }
         // Architect advice is a best-effort supplement to the primary review: a
         // failed read must not turn an otherwise valid claim into a failed run.
@@ -737,16 +735,13 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           priorNonApproveRounds: architectContext.priorNonApproveRounds,
           architectRoundThreshold: architectContext.architectRoundThreshold,
           claimDeadlineAt: claimedAtMillis + REVIEW_ATTEMPT_BUDGET_MS,
-          repositoryReadTokenExpiresAt: readTokenExpiresAt,
+          ...prepared.repository,
           id: claim.jobId,
           runId: claim.runId,
           attempt: claim.attempt,
-          repositoryUrl,
-          repositoryName,
           pullRequestNumber: claim.job.pullRequestNumber,
           baseSha: claim.job.baseSha,
           headSha: claim.job.headSha,
-          repositoryReadToken: readGrant.token,
         };
         yield* port(() => Schema.decodeUnknownPromise(RunnerJobInput)(input));
         const current = yield* port(() => stateStore.getRunOutcome(claim.runId));

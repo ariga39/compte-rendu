@@ -61,8 +61,14 @@ const specFor = (root: string, id: string, ageMs = 0): SandboxJobSpec => ({
   configRoot: join(root, 'config'),
   modelResource: 'llm.example.test:443',
   modelTokenFile: join(root, 'model-token'),
-  githubResource: 'api.github.com:443',
-  githubReadToken: 'fixture-github-token',
+  checkoutMode: 'clone',
+  readOnlyMounts: [],
+  scmSecret: {
+    service: 'github',
+    name: 'GH_TOKEN',
+    host: 'api.github.com',
+    value: 'fixture-github-token',
+  },
 });
 
 const createFixture = async (kind: 'sbx' | 'microsandbox'): Promise<Fixture> => {
@@ -226,7 +232,7 @@ describe.each(['sbx', 'microsandbox'] as const)('%s backend contract', (kind) =>
   it('removes its exact sandbox after confirmed destruction', async () => {
     const fixture = await createFixture(kind);
     const job = await setup(fixture);
-    await job.updateGithubReadToken?.('rotated');
+    await job.updateScmReadToken?.('rotated');
     await job.destroy({ run: fixture.hostRun });
     expect(fixture.state.present).toBe(false);
     expect(fixture.state.names).toEqual([]);
@@ -444,7 +450,7 @@ describe('sbx cleanup retries', () => {
   it('keeps the rotating GitHub token private under the host scratch root', async () => {
     const fixture = await createFixture('sbx');
     const job = await setup(fixture);
-    await job.updateGithubReadToken!('rotated-host-token');
+    await job.updateScmReadToken!('rotated-host-token');
 
     const tokenPath = join(fixture.spec.hostScratchRoot, 'github-read-token');
     expect(fixture.spec.hostScratchRoot).toContain(' ');

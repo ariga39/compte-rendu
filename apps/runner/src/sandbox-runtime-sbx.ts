@@ -1,3 +1,4 @@
+import { withoutScmEnvironment } from './scm-adapter.js';
 import { chmod, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Option, Schema } from 'effect';
@@ -421,11 +422,9 @@ const reconcileSbxResources = async (
 const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 
 const sbxEnvironment = (): NodeJS.ProcessEnv => ({
-  ...process.env,
+  ...withoutScmEnvironment(),
   SSH_AUTH_SOCK: undefined,
   SSH_AGENT_PID: undefined,
-  GH_TOKEN: undefined,
-  GITHUB_TOKEN: undefined,
 });
 
 const sbxOptions = (processOptions?: RunnerProcessOptions): RunnerProcessOptions => ({
@@ -442,12 +441,12 @@ const createSbxJobSandbox = (options: SbxRuntimeOptions, spec: SandboxJobSpec): 
   const placeholder = `cr-${spec.id}`;
   const modelHost = spec.modelResource.replace(/:\d+$/, '');
   let tokenPath: string | undefined;
-  let activeGithubReadToken = spec.githubReadToken;
+  let scmSecret = spec.scmSecret;
   let tokenWriteChain: Promise<void> = Promise.resolve();
   let destroyed = false;
   let created = false;
   const metadata = {
-    // The rotating GitHub token lives under the Runner-owned host scratch root,
+    // The rotating SCM token lives under the Runner-owned host scratch root,
     // outside the guest-mounted checkout/config paths. The Runner removes that
     // root; sbx owns no separate host-only resource.
     hostCleanupConfirmed: true,
@@ -475,10 +474,10 @@ const createSbxJobSandbox = (options: SbxRuntimeOptions, spec: SandboxJobSpec): 
   // each credential use. Replacing its contents atomically keeps the same
   // sandbox-scoped registration and destination; no Sandbox reinstall is
   // needed. A destroyed runtime rejects queued or late writes.
-  const writeActiveGithubToken = (token: string): Promise<void> => {
+  const writeActiveScmToken = (token: string): Promise<void> => {
     const write = tokenWriteChain.then(async () => {
       if (destroyed || tokenPath === undefined) {
-        throw new Error('sandbox github token destination unavailable');
+        throw new Error('Sandbox SCM token destination unavailable');
       }
       const temporaryPath = `${tokenPath}.tmp`;
       try {
@@ -486,7 +485,7 @@ const createSbxJobSandbox = (options: SbxRuntimeOptions, spec: SandboxJobSpec): 
         await chmod(temporaryPath, 0o600);
         if (destroyed) {
           await rm(temporaryPath, { force: true });
-          throw new Error('sandbox github token destination unavailable');
+          throw new Error('Sandbox SCM token destination unavailable');
         }
         await rename(temporaryPath, tokenPath);
       } catch (error) {
@@ -520,31 +519,32 @@ const createSbxJobSandbox = (options: SbxRuntimeOptions, spec: SandboxJobSpec): 
     );
     if (secret.exitCode !== 0 || secret.timedOut) throw new Error('sandbox secret setup failed');
 
-    const tokenFile = join(spec.hostScratchRoot, 'github-read-token');
-    tokenPath = tokenFile;
-    await writeActiveGithubToken(activeGithubReadToken);
-    const githubSecret = await command(
-      [
-        'secret',
-        'set',
-        'github',
-        '--sandbox',
-        spec.name,
-        '--command',
-        `cat ${shellQuote(tokenFile)}`,
-        '--refresh',
-        'on-demand',
-      ],
-      { stage: 'sandbox', command: 'set-github-service' },
-    );
-    if (githubSecret.exitCode !== 0 || githubSecret.timedOut) {
-      throw new Error('sandbox github secret setup failed');
+    if (scmSecret) {
+      const tokenFile = join(spec.hostScratchRoot, `${scmSecret.service}-read-token`);
+      tokenPath = tokenFile;
+      await writeActiveScmToken(scmSecret.value);
+      const secretResult = await command(
+        [
+          'secret',
+          'set',
+          scmSecret.service,
+          '--sandbox',
+          spec.name,
+          '--command',
+          `cat ${shellQuote(tokenFile)}`,
+          '--refresh',
+          'on-demand',
+        ],
+        { stage: 'sandbox', command: 'set-scm-service' },
+      );
+      if (secretResult.exitCode !== 0 || secretResult.timedOut) {
+        throw new Error('Sandbox SCM secret setup failed');
+      }
     }
-
     const create = await command(
       [
         'create',
-        '--clone',
+        ...(spec.checkoutMode === 'clone' ? ['--clone'] : []),
         '--no-share-skills',
         '--template',
         SBX_IMAGE,
@@ -562,8 +562,10 @@ const createSbxJobSandbox = (options: SbxRuntimeOptions, spec: SandboxJobSpec): 
         '--env',
         `XDG_STATE_HOME=${SBX_EVIDENCE_ROOT}/state`,
         SBX_LAUNCHER,
-        spec.checkoutRoot,
-        spec.configRoot,
+        ...[spec.checkoutRoot, spec.configRoot].map((path) =>
+          spec.checkoutMode === 'clone' ? path : path + ':ro',
+        ),
+        ...spec.readOnlyMounts.map((path) => path + ':ro'),
       ],
       { stage: 'sandbox', command: 'create', includeStderr: true },
     );
@@ -572,8 +574,13 @@ const createSbxJobSandbox = (options: SbxRuntimeOptions, spec: SandboxJobSpec): 
 
     for (const [resource, commandName, inspectName] of [
       [spec.modelResource, 'allow-network', 'inspect-network-policy'],
-      [spec.githubResource, 'allow-github-network', 'inspect-github-network-policy'],
+      [
+        scmSecret ? scmSecret.host + ':443' : undefined,
+        'allow-scm-network',
+        'inspect-scm-network-policy',
+      ],
     ] as const) {
+      if (resource === undefined) continue;
       const allowed = await command(
         ['policy', 'allow', 'network', '--sandbox', spec.name, resource],
         { stage: 'sandbox', command: commandName, includeStderr: true },
@@ -634,16 +641,16 @@ const createSbxJobSandbox = (options: SbxRuntimeOptions, spec: SandboxJobSpec): 
     }
   };
 
-  const updateGithubReadToken = async (token: string) => {
-    if (destroyed) throw new Error('sandbox github token destination unavailable');
-    activeGithubReadToken = token;
+  const updateScmReadToken = async (token: string) => {
+    if (destroyed || !scmSecret) throw new Error('Sandbox SCM token destination unavailable');
+    scmSecret = { ...scmSecret, value: token };
     // Setup may not have created the destination yet; its next write uses the
     // latest token. Once present, replace the same file atomically.
     if (tokenPath === undefined) return;
-    await writeActiveGithubToken(token);
+    await writeActiveScmToken(token);
   };
 
-  return { metadata, setup, exec, copyOut, updateGithubReadToken, destroy };
+  return { metadata, setup, exec, copyOut, updateScmReadToken, destroy };
 };
 
 export const createSbxSandboxBackend = (context: SandboxBackendContext): SandboxBackend => {

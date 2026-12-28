@@ -115,6 +115,10 @@ export const shellPermissionRules: ReadonlyArray<readonly [string, 'allow' | 'de
   ['./*', 'deny'],
 ];
 
+export const localShellPermissionRules = shellPermissionRules.filter(
+  ([pattern]) => !pattern.startsWith('gh '),
+);
+
 const OpenCodeErrorEvent = Schema.Struct({ type: Schema.Literal('error') });
 const OpenCodeRecoverableError = Schema.Struct({
   type: Schema.Literal('error'),

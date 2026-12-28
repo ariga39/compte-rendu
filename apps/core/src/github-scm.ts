@@ -2,7 +2,7 @@ import { MetadataInvalidationEvent, type ReviewEvent } from '@compte-rendu/contr
 import { handleGitHubWebhookEffect, type WebhookCoreSink } from '../../ingress/src/index';
 import { createReviewAdmission } from './review-admission';
 import { claimHeadStatus, resetPreviousReviewVerdicts } from './review-publication';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { currentIso, recordOperationalLog } from './core-observability';
 import type { CoreWorkerDependencies, CoreWorkerEnv } from './core-worker';
 import { refreshRepositoryMetadata } from './dashboard';
@@ -128,7 +128,17 @@ export function createGitHubScm(
       if (!/^[^/]+\/[^/]+$/.test(repositoryName))
         return yield* Effect.fail(new Error('Repository identity is invalid'));
       const readGrant = yield* port(() => mint(target));
-      return { kind: 'ready' as const, repositoryUrl, repositoryName, readGrant };
+      const expiry = DateTime.make(readGrant.expiresAt);
+      if (Option.isNone(expiry)) return { kind: 'invalidConfiguration' as const };
+      return {
+        kind: 'ready' as const,
+        repository: {
+          repositoryUrl,
+          repositoryName,
+          repositoryReadToken: readGrant.token,
+          repositoryReadTokenExpiresAt: expiry.value.epochMilliseconds,
+        },
+      };
     }),
   };
 }

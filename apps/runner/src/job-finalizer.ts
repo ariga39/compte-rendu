@@ -159,9 +159,9 @@ export const finalizeExecution = async (
 
   // Stop the refresh loop before evidence/cleanup removes the active token
   // destination. An in-flight response is ignored when it settles late.
-  job.readToken?.stop();
+  job.scm?.lease?.stop();
   if (
-    job.readToken?.failed === true &&
+    job.scm?.lease?.failed === true &&
     job.deadlineLimit === 'credential' &&
     (job.agentEndedAt ?? Date.now()) >= job.deadlineAt
   ) {
@@ -339,7 +339,6 @@ export const finalizeExecution = async (
   if (failure === undefined && result !== undefined && !evidenceComplete) {
     failure = { reason: 'evidence' };
   }
-  job.input.repositoryReadToken = '';
   let cleaned = false;
   try {
     cleaned = await cleanup(job, {
