@@ -1,5 +1,5 @@
 import { runScheduledMetadataRefresh } from './support/core-worker-runtime';
-import { MAX_WEBHOOK_BYTES } from '../packages/contracts/src';
+import { MAX_WEBHOOK_BYTES, type RunnerJobInput } from '../packages/contracts/src';
 import { createHmac } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
 import { createD1ReviewStateStore } from '../apps/core/src/index';
@@ -253,4 +253,60 @@ it('skips repository metadata refresh on Gitea', async () => {
     skipped: 'unavailable',
     dueAtStart: null,
   });
+});
+
+const runnerRequest = (path: string, body?: string) =>
+  new Request('https://reviews.test/' + path, {
+    method: 'POST',
+    headers: { authorization: 'Bearer test-runner' },
+    body,
+  });
+
+it('hands the Runner a Gitea revision without credentials or token renewal', async () => {
+  const { app } = fixture({ RUNNER_CALLBACK_TOKEN: 'test-runner' });
+  await app.fetch(webhook());
+  const response = await app.fetch(runnerRequest('runner-claim'));
+  expect(response.status).toBe(200);
+  const input = (await response.json()) as RunnerJobInput;
+  expect(input).toMatchObject({
+    scm: 'gitea',
+    repositoryName: 'team/project',
+    pullRequestNumber: 4,
+    baseSha: pr.base.sha,
+    headSha: pr.head.sha,
+  });
+  for (const field of ['repositoryUrl', 'repositoryReadToken', 'repositoryReadTokenExpiresAt'])
+    expect(input).not.toHaveProperty(field);
+  const renewal = JSON.stringify({ runId: input.runId, jobId: input.id, attempt: input.attempt });
+  expect((await app.fetch(runnerRequest('runner-read-token', renewal))).status).toBe(404);
+  expect((await app.fetch(runnerRequest('runner-read-token'))).status).toBe(404);
+});
+
+it.each([{ head: { ...pr.head, sha: 'c'.repeat(40) } }, { state: 'closed' }, { merged: true }])(
+  'supersedes an obsolete Gitea claim for %j',
+  async (change) => {
+    const { app, live, store } = fixture({ RUNNER_CALLBACK_TOKEN: 'test-runner' });
+    await app.fetch(webhook());
+    live.pull = { ...pr, ...change };
+    expect((await app.fetch(runnerRequest('runner-claim'))).status).toBe(204);
+    const [row] = await store.listPublicRuns({
+      limit: 1,
+      filter: { status: 'all', cleanup: 'all' },
+      view: 'history',
+    });
+    expect(row?.status).toBe('superseded');
+  },
+);
+
+it('fails a Gitea claim when the live PR is unavailable', async () => {
+  const { app, live, store } = fixture({ RUNNER_CALLBACK_TOKEN: 'test-runner' });
+  await app.fetch(webhook());
+  live.status = 503;
+  expect((await app.fetch(runnerRequest('runner-claim'))).status).toBe(503);
+  const [row] = await store.listPublicRuns({
+    limit: 1,
+    filter: { status: 'all', cleanup: 'all' },
+    view: 'history',
+  });
+  expect(row?.status).toBe('failed');
 });

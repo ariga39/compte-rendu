@@ -26,12 +26,19 @@ export interface CoreScmAdapter {
   }) => Effect.Effect<
     | { kind: 'stale' }
     | { kind: 'unavailable' }
+    | { kind: 'invalidConfiguration' }
     | { kind: 'resetFailed'; error: ReviewResetFailed }
     | {
         kind: 'ready';
-        repositoryUrl: string;
-        repositoryName: string;
-        readGrant: { token: string; expiresAt: string };
+        repository:
+          | { scm: 'gitea'; repositoryName: string }
+          | {
+              scm?: never;
+              repositoryName: string;
+              repositoryUrl: string;
+              repositoryReadToken: string;
+              repositoryReadTokenExpiresAt: number;
+            };
       },
     unknown
   >;

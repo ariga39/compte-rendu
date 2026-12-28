@@ -339,7 +339,7 @@ export const finalizeExecution = async (
   if (failure === undefined && result !== undefined && !evidenceComplete) {
     failure = { reason: 'evidence' };
   }
-  job.input.repositoryReadToken = '';
+  job.repositoryReadToken = '';
   let cleaned = false;
   try {
     cleaned = await cleanup(job, {

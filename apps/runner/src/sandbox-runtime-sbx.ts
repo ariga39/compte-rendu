@@ -424,6 +424,9 @@ const sbxEnvironment = (): NodeJS.ProcessEnv => ({
   ...process.env,
   SSH_AUTH_SOCK: undefined,
   SSH_AGENT_PID: undefined,
+  GITEA_READ_TOKEN: undefined,
+  GITEA_READ_USERNAME: undefined,
+  GITEA_BASE_URL: undefined,
   GH_TOKEN: undefined,
   GITHUB_TOKEN: undefined,
 });
@@ -520,31 +523,32 @@ const createSbxJobSandbox = (options: SbxRuntimeOptions, spec: SandboxJobSpec): 
     );
     if (secret.exitCode !== 0 || secret.timedOut) throw new Error('sandbox secret setup failed');
 
-    const tokenFile = join(spec.hostScratchRoot, 'github-read-token');
-    tokenPath = tokenFile;
-    await writeActiveGithubToken(activeGithubReadToken);
-    const githubSecret = await command(
-      [
-        'secret',
-        'set',
-        'github',
-        '--sandbox',
-        spec.name,
-        '--command',
-        `cat ${shellQuote(tokenFile)}`,
-        '--refresh',
-        'on-demand',
-      ],
-      { stage: 'sandbox', command: 'set-github-service' },
-    );
-    if (githubSecret.exitCode !== 0 || githubSecret.timedOut) {
-      throw new Error('sandbox github secret setup failed');
+    if (activeGithubReadToken !== undefined) {
+      const tokenFile = join(spec.hostScratchRoot, 'github-read-token');
+      tokenPath = tokenFile;
+      await writeActiveGithubToken(activeGithubReadToken);
+      const githubSecret = await command(
+        [
+          'secret',
+          'set',
+          'github',
+          '--sandbox',
+          spec.name,
+          '--command',
+          `cat ${shellQuote(tokenFile)}`,
+          '--refresh',
+          'on-demand',
+        ],
+        { stage: 'sandbox', command: 'set-github-service' },
+      );
+      if (githubSecret.exitCode !== 0 || githubSecret.timedOut) {
+        throw new Error('sandbox github secret setup failed');
+      }
     }
-
     const create = await command(
       [
         'create',
-        '--clone',
+        ...(spec.contextRoot ? [] : ['--clone']),
         '--no-share-skills',
         '--template',
         SBX_IMAGE,
@@ -562,8 +566,9 @@ const createSbxJobSandbox = (options: SbxRuntimeOptions, spec: SandboxJobSpec): 
         '--env',
         `XDG_STATE_HOME=${SBX_EVIDENCE_ROOT}/state`,
         SBX_LAUNCHER,
-        spec.checkoutRoot,
-        spec.configRoot,
+        ...(spec.contextRoot
+          ? [`${spec.checkoutRoot}:ro`, `${spec.configRoot}:ro`, `${spec.contextRoot}:ro`]
+          : [spec.checkoutRoot, spec.configRoot]),
       ],
       { stage: 'sandbox', command: 'create', includeStderr: true },
     );
@@ -574,6 +579,7 @@ const createSbxJobSandbox = (options: SbxRuntimeOptions, spec: SandboxJobSpec): 
       [spec.modelResource, 'allow-network', 'inspect-network-policy'],
       [spec.githubResource, 'allow-github-network', 'inspect-github-network-policy'],
     ] as const) {
+      if (resource === undefined) continue;
       const allowed = await command(
         ['policy', 'allow', 'network', '--sandbox', spec.name, resource],
         { stage: 'sandbox', command: commandName, includeStderr: true },

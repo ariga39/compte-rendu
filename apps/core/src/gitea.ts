@@ -1,10 +1,10 @@
-import { GitHubSha } from '@compte-rendu/contracts';
+import { GiteaRepositoryName, GitHubSha } from '@compte-rendu/contracts';
 import { Schema } from 'effect';
 import type { CoreWorkerEnv } from './core-worker';
 
 const Repository = Schema.Struct({
   id: Schema.Int,
-  full_name: Schema.String.check(Schema.isPattern(/^[^/]+\/[^/]+$/)),
+  full_name: GiteaRepositoryName,
   html_url: Schema.NonEmptyString,
 });
 const Branch = Schema.Struct({
@@ -39,7 +39,7 @@ export const createGiteaAdapter = (env: CoreWorkerEnv) => {
   };
 
   return {
-    async getPullRequest(repositoryId: number, number: number) {
+    async loadReviewTarget(repositoryId: number, number: number) {
       const repository = await read(`repositories/${repositoryId}`);
       if (repository === undefined) return undefined;
       const repo = Schema.decodeUnknownSync(Repository)(repository);

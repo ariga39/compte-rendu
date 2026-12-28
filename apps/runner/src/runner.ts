@@ -412,6 +412,7 @@ export const createRunner = (options: RunnerOptions = {}) => {
           input.id,
           input.runId,
           input.attempt,
+          input.scm,
           input.repositoryUrl,
           input.repositoryName,
           input.pullRequestNumber,

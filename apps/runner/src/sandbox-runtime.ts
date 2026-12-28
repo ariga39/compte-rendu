@@ -104,9 +104,10 @@ export interface SandboxJobSpec {
    * command line, configuration and evidence.
    */
   readonly modelTokenFile: string;
-  readonly githubResource: string;
+  readonly contextRoot?: string;
+  readonly githubResource?: string;
   /** Per-job GitHub read token; backends pass it via child env, never argv. */
-  readonly githubReadToken: string;
+  readonly githubReadToken?: string;
 }
 
 /** Backend-private proof needed to confirm an already recorded cleanup. */

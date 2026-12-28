@@ -8,7 +8,7 @@ import type { CommandRunner } from './execution-commands.js';
 import type { ExecutionJob } from './execution-job.js';
 
 const askpassScript =
-  '#!/bin/sh\ncase "$1" in *[Uu]sername*) printf %s x-access-token ;; *) printf %s "$CHECKOUT_TOKEN" ;; esac\n';
+  '#!/bin/sh\ncase "$1" in *[Uu]sername*) printf %s "$CHECKOUT_USERNAME" ;; *) printf %s "$CHECKOUT_TOKEN" ;; esac\n';
 
 /**
  * Fetches the immutable base/head revisions into a fresh host directory and
@@ -20,6 +20,7 @@ export const prepareCheckout = async (
   job: ExecutionJob,
   { runTracked }: Pick<CommandRunner, 'runTracked'>,
   instanceRoot: string,
+  username: string,
 ): Promise<string | undefined> => {
   const root = await mkdtemp(join(tmpdir(), 'compte-rendu-review-'));
   job.checkoutRoot = root;
@@ -28,6 +29,7 @@ export const prepareCheckout = async (
   await writeFile(askpassPath, askpassScript, { mode: 0o700 });
   const env = {
     ...process.env,
+    GITEA_READ_TOKEN: undefined,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_LFS_SKIP_SMUDGE: '1',
@@ -35,20 +37,22 @@ export const prepareCheckout = async (
   };
   const remoteEnv = {
     ...env,
-    CHECKOUT_TOKEN: job.input.repositoryReadToken,
+    CHECKOUT_USERNAME: username,
+    CHECKOUT_TOKEN: job.repositoryReadToken,
     GIT_ASKPASS: askpassPath,
   };
   const git = async (command: string, args: string[], environment: NodeJS.ProcessEnv = env) => {
     const result = await runTracked(
       job,
       'git',
-      args,
+      job.input.scm === 'gitea' ? ['-c', 'http.followRedirects=false', ...args] : args,
       { env: environment },
       { stage: 'checkout', command },
     );
     return result.exitCode === 0 && !result.timedOut;
   };
-  const { repositoryUrl, baseSha, headSha, pullRequestNumber } = job.input;
+  const { repositoryUrl } = job;
+  const { baseSha, headSha, pullRequestNumber } = job.input;
   if (!(await git('init', ['init', '--quiet', '--template=', checkoutPath]))) return undefined;
   const cacheRoot = join(instanceRoot, '.git-cache');
   const cache = join(cacheRoot, createHash('sha256').update(repositoryUrl).digest('hex'));

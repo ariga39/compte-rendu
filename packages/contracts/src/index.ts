@@ -217,9 +217,11 @@ export const RunnerFailureCause = Schema.Literals([
 
 const RunnerHttpStatus = Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 599 }));
 
-export const RunnerJobInput = Schema.Struct({
+export const GiteaRepositoryName = Schema.String.check(
+  Schema.isPattern(/^(?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}$)[\w.-]+$/),
+);
+const jobFields = {
   claimDeadlineAt: Schema.optionalKey(Schema.Natural),
-  repositoryReadTokenExpiresAt: Schema.optionalKey(Schema.Natural),
   reviewConfiguration: Schema.optional(ReviewConfiguration),
   // Published, non-approve rounds of this pull request since its last
   // `approve`, observed before this attempt. Core owns the count; Runner refuses
@@ -230,13 +232,28 @@ export const RunnerJobInput = Schema.Struct({
   id: Schema.NonEmptyString,
   runId: Schema.NonEmptyString,
   attempt: Schema.Int,
-  repositoryUrl: Schema.NonEmptyString,
-  repositoryName: Schema.NonEmptyString,
   pullRequestNumber: Schema.Int,
   baseSha: GitHubSha,
   headSha: GitHubSha,
-  repositoryReadToken: Schema.NonEmptyString,
-});
+};
+export const RunnerJobInput = Schema.Union([
+  Schema.Struct({
+    ...jobFields,
+    scm: Schema.optionalKey(Schema.Never),
+    repositoryName: Schema.NonEmptyString,
+    repositoryUrl: Schema.NonEmptyString,
+    repositoryReadToken: Schema.NonEmptyString,
+    repositoryReadTokenExpiresAt: Schema.optionalKey(Schema.Natural),
+  }),
+  Schema.Struct({
+    ...jobFields,
+    scm: Schema.Literal('gitea'),
+    repositoryName: GiteaRepositoryName,
+    repositoryUrl: Schema.optionalKey(Schema.Never),
+    repositoryReadToken: Schema.optionalKey(Schema.Never),
+    repositoryReadTokenExpiresAt: Schema.optionalKey(Schema.Never),
+  }),
+]);
 
 export const RunnerJobResponse = Schema.Struct({
   id: Schema.NonEmptyString,

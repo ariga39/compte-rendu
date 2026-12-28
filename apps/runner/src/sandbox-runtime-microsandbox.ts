@@ -159,20 +159,28 @@ const createMicrosandboxJobSandbox = (
         `${spec.checkoutRoot}:${spec.checkoutRoot}:ro,uid=1000,gid=1000`,
         '--mount-dir',
         `${spec.configRoot}:${spec.configRoot}:ro,uid=1000,gid=1000`,
+        ...(spec.contextRoot
+          ? ['--mount-dir', `${spec.contextRoot}:${spec.contextRoot}:ro,uid=1000,gid=1000`]
+          : []),
         '--net-default',
         'deny',
         '--net-rule',
-        `allow@${host}:tcp:443,allow@api.github.com:tcp:443`,
+        `allow@${host}:tcp:443` + (spec.githubResource ? ',allow@api.github.com:tcp:443' : ''),
         '--tls-intercept',
         '--secret',
         `OPENCODE_API_KEY:headers=authorization@${host}`,
-        '--secret',
-        'GH_TOKEN:headers=authorization@api.github.com',
+        ...(githubToken ? ['--secret', 'GH_TOKEN:headers=authorization@api.github.com'] : []),
         ...env.flatMap((pair) => ['--env', pair]),
         image,
       ],
       { stage: 'sandbox', command: 'create' },
-      { env: { ...localEnvironment(), OPENCODE_API_KEY: model, GH_TOKEN: githubToken } },
+      {
+        env: {
+          ...localEnvironment(),
+          OPENCODE_API_KEY: model,
+          ...(githubToken ? { GH_TOKEN: githubToken } : {}),
+        },
+      },
     );
     if (result.exitCode !== 0 || !complete(result)) throw new SandboxCreateError(result.timedOut);
     created = true;

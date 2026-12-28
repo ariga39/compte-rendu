@@ -12,7 +12,7 @@ export function createGiteaScm(env: CoreWorkerEnv, ports: ScmPorts) {
     function* (intent: { deliveryId: string; repositoryId: number; pullRequestNumber: number }) {
       const { deliveryId, repositoryId, pullRequestNumber } = intent;
       const facts = yield* Effect.tryPromise(() =>
-        gitea.getPullRequest(repositoryId, pullRequestNumber),
+        gitea.loadReviewTarget(repositoryId, pullRequestNumber),
       );
       if (
         !facts ||
@@ -47,7 +47,18 @@ export function createGiteaScm(env: CoreWorkerEnv, ports: ScmPorts) {
         return Effect.succeed(new Response(null, { status: 404 }));
       return Effect.succeed(null);
     },
-    prepareRunnerClaim: () => Effect.succeed({ kind: 'unavailable' as const }),
+    prepareRunnerClaim: Effect.fn('Gitea.prepareRunnerClaim')(function* ({ job }) {
+      const target = yield* Effect.tryPromise(() =>
+        gitea.loadReviewTarget(job.repositoryId, job.pullRequestNumber),
+      ).pipe(Effect.catch(() => Effect.succeed(undefined)));
+      if (!target) return { kind: 'unavailable' as const };
+      if (target.state !== 'open' || target.headSha !== job.headSha)
+        return { kind: 'stale' as const };
+      return {
+        kind: 'ready' as const,
+        repository: { scm: 'gitea' as const, repositoryName: target.repositoryFullName },
+      };
+    }),
     refreshMetadata: () =>
       Effect.succeed({
         dispatched: 0,

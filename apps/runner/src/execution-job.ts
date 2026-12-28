@@ -21,24 +21,7 @@ import type { JobSandbox, RunnerProcessResult } from './sandbox-runtime.js';
 
 export const MAX_DIAGNOSTIC_STDERR_BYTES = 4 * 1024;
 
-export type JobExecutionInput = {
-  claimDeadlineAt?: number;
-  repositoryReadTokenExpiresAt?: number;
-  reviewConfiguration?: RunnerJobInput['reviewConfiguration'];
-  /** Published non-approve rounds this pull request already has, from Core. */
-  priorNonApproveRounds?: number;
-  /** Operator threshold for the optional Architect stage, from Core. */
-  architectRoundThreshold?: number;
-  id: string;
-  runId: string;
-  attempt: number;
-  repositoryUrl: string;
-  repositoryName: string;
-  pullRequestNumber: number;
-  baseSha: string;
-  headSha: string;
-  repositoryReadToken: string;
-};
+export type JobExecutionInput = RunnerJobInput;
 
 export type RunnerMultiReviewEvidence = {
   readonly revision: number;
@@ -88,6 +71,8 @@ export interface ExecutionJob {
   readonly handle: JobHandle;
   readonly state: ExecutionJobState;
   readonly input: JobExecutionInput;
+  readonly repositoryUrl: string;
+  repositoryReadToken: string;
   readonly id: string;
   readonly sandboxName: string;
   usage?: ModelUsageSummary;
@@ -113,6 +98,7 @@ export interface ExecutionJob {
   multiReview?: RunnerMultiReviewEvidence;
   sandbox?: JobSandbox;
   checkoutRoot?: string;
+  contextRoot?: string;
   configRoot?: string;
   /** Grant descriptors frozen for this attempt. */
   descriptors?: readonly ModelRouteDescriptor[];
@@ -140,7 +126,7 @@ export interface ExecutionJob {
 }
 
 export const readTokenSecretValues = (job: ExecutionJob): string[] =>
-  [...new Set([job.input.repositoryReadToken, ...(job.readToken?.secrets ?? [])])].filter(
+  [...new Set([job.repositoryReadToken, ...(job.readToken?.secrets ?? [])])].filter(
     (value) => value.length > 0,
   );
 
@@ -177,7 +163,7 @@ export const boundedDiagnostic = (job: ExecutionJob, value: string | undefined) 
     if (secret !== undefined && secret.length > 0)
       sanitized = sanitized.replaceAll(secret, '[redacted]');
   }
-  sanitized = sanitized.replaceAll(job.input.repositoryUrl, '[repository]');
+  sanitized = sanitized.replaceAll(job.repositoryUrl, '[repository]');
   sanitized = Array.from(sanitized, (character) => {
     const code = character.charCodeAt(0);
     return code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 126)

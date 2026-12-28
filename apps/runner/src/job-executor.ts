@@ -1,6 +1,7 @@
 import type { OperationalLog } from '@compte-rendu/contracts';
 import { chmod, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { snapshotGitea, type GiteaReadConfig } from './gitea-context.js';
 import { prepareCheckout } from './checkout.js';
 import { createCommandRunner } from './execution-commands.js';
 import {
@@ -35,6 +36,7 @@ import type { RunnerProcess, SandboxBackend } from './sandbox-runtime.js';
 export type { JobExecutionInput } from './execution-job.js';
 
 export interface JobExecutorDependencies {
+  readonly gitea: GiteaReadConfig | undefined;
   readonly backend: SandboxBackend;
   readonly process: RunnerProcess;
   readonly evidenceRoot: string;
@@ -130,7 +132,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
     requestNextJob,
   };
 
-  const executeJob = async (job: ExecutionJob) => {
+  const executeJob = async (job: ExecutionJob, signal: AbortSignal) => {
     const evidenceId = job.state.evidenceId ?? job.id;
     const evidencePath = join(evidenceRoot, evidenceId);
     const multiConfiguration = job.input.reviewConfiguration;
@@ -167,7 +169,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       }
       // Managed execution never infers a default route: Core must have
       // materialized the frozen selection at admission. Fail before checkout.
-      if (multiSelection === undefined) {
+      if (multiSelection === undefined || (job.input.scm === 'gitea' && !deps.gitea)) {
         failure = { reason: 'configuration' };
         return;
       }
@@ -180,7 +182,12 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       // Phase 2: checkout and merge-base verification.
       update(job, { status: 'running', stage: 'checkout' });
       job.progress?.stage('checkout');
-      const mergeBaseSha = await prepareCheckout(job, commands, evidenceRoot);
+      const mergeBaseSha = await prepareCheckout(
+        job,
+        commands,
+        evidenceRoot,
+        job.input.scm === 'gitea' ? deps.gitea!.username : 'x-access-token',
+      );
       if (job.abortRequested) return;
       if (job.deadlineAt <= Date.now()) {
         failure = deadlineFailure(job);
@@ -189,6 +196,20 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       if (mergeBaseSha === undefined) {
         failure = { reason: 'checkout' };
         return;
+      }
+      if (job.input.scm === 'gitea') {
+        try {
+          job.contextRoot = await snapshotGitea(
+            deps.gitea!,
+            job.input,
+            job.checkoutRoot!,
+            AbortSignal.any([signal, AbortSignal.timeout(job.deadlineAt - Date.now())]),
+          );
+        } catch {
+          failure = job.deadlineAt <= Date.now() ? deadlineFailure(job) : { reason: 'checkout' };
+          return;
+        }
+        if (job.abortRequested) return;
       }
       await job.readToken?.ensureFresh();
       if (job.deadlineAt <= Date.now()) {
@@ -263,6 +284,8 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       handle,
       state: handle.state,
       input: { ...input, claimDeadlineAt },
+      repositoryUrl: input.repositoryUrl ?? `${deps.gitea?.baseUrl}/${input.repositoryName}.git`,
+      repositoryReadToken: input.repositoryReadToken ?? deps.gitea?.token ?? '',
       id: handle.id,
       sandboxName: sandboxResourceName(handle.id),
       get abortRequested() {
@@ -290,31 +313,31 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
         setTimeout(() => stop(child, 'SIGKILL'), 5_000);
       }
     };
-    job.readToken = createReadTokenLease({
-      identity: { runId: input.runId, jobId: handle.id, attempt: input.attempt },
-      initialToken: input.repositoryReadToken,
-      initialExpiresAt: input.repositoryReadTokenExpiresAt,
-      claimDeadlineAt,
-      enabled: rotatingCredential,
-      client: readTokenClient,
-      sandbox: () => job.sandbox,
-      host: {
-        updateToken: (token, expiresAt) => {
-          job.input.repositoryReadToken = token;
-          job.input.repositoryReadTokenExpiresAt = expiresAt;
+    if (input.scm !== 'gitea')
+      job.readToken = createReadTokenLease({
+        identity: { runId: input.runId, jobId: handle.id, attempt: input.attempt },
+        initialToken: input.repositoryReadToken,
+        initialExpiresAt: input.repositoryReadTokenExpiresAt,
+        claimDeadlineAt,
+        enabled: rotatingCredential,
+        client: readTokenClient,
+        sandbox: () => job.sandbox,
+        host: {
+          updateToken: (token) => {
+            job.repositoryReadToken = token;
+          },
+          applyFallback: (fallbackAt) => {
+            if (fallbackAt < job.deadlineAt) {
+              job.deadlineAt = fallbackAt;
+              job.deadlineLimit = 'credential';
+            }
+            operationalLog.warn('runner.read-token.refresh-failed', { jobId: job.id });
+          },
+          reachCredentialDeadline: () => {
+            if (Date.now() >= job.deadlineAt) stopExecution();
+          },
         },
-        applyFallback: (fallbackAt) => {
-          if (fallbackAt < job.deadlineAt) {
-            job.deadlineAt = fallbackAt;
-            job.deadlineLimit = 'credential';
-          }
-          operationalLog.warn('runner.read-token.refresh-failed', { jobId: job.id });
-        },
-        reachCredentialDeadline: () => {
-          if (Date.now() >= job.deadlineAt) stopExecution();
-        },
-      },
-    });
+      });
     job.progress = createProgressReporter({
       identity: { id: handle.id, runId: input.runId, attempt: input.attempt },
       callbackUrl,
@@ -322,14 +345,16 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       fetch: progressFetch,
       runtime: () => job.sandbox?.metadata.runtime ?? sandboxBackend.kind,
     });
+    const controller = new AbortController();
     handle.setAbortHandler(() => {
+      controller.abort();
       job.readToken?.stop();
       stopExecution();
       void revokeJobGrant(job, { grants: grantRevoker, llmServiceClient }).catch(() => undefined);
     });
-    job.readToken.start();
+    job.readToken?.start();
     try {
-      await executeJob(job);
+      await executeJob(job, controller.signal);
     } finally {
       handle.setAbortHandler(undefined);
       job.readToken?.stop();

@@ -23,6 +23,7 @@ import {
   MAX_AGENT_OUTPUT_BYTES,
   mergedAgentResult,
   parseResult,
+  localShellPermissionRules,
   shellPermissionRules,
   uniqueSessionIdFrom,
   type RunnerFailureCauseValue,
@@ -216,6 +217,7 @@ export const runAgentStage = async (
     model: routeModelIdentity(route, descriptors).reference,
   }));
   const promptInput = {
+    contextRoot: job.contextRoot,
     repositoryName: job.input.repositoryName,
     pullRequestNumber: job.input.pullRequestNumber,
     baseSha: job.input.baseSha,
@@ -241,14 +243,15 @@ export const runAgentStage = async (
     selection: multiSelection,
     descriptors,
     serviceBaseUrl: serviceBaseUrl.toString(),
-    shellPermissionRules,
+    shellPermissionRules:
+      job.input.scm === 'gitea' ? localShellPermissionRules : shellPermissionRules,
     reviewerTask: reviewerSystemPrompt(promptInput),
     extraAgents: [
       {
         name: ARCHITECT_AGENT_ID,
         description: 'Pull request architect',
         model: architectRoute,
-        system: architectSystemPrompt(),
+        system: architectSystemPrompt(job.contextRoot),
       },
     ],
   });
@@ -265,8 +268,9 @@ export const runAgentStage = async (
     configRoot,
     modelResource,
     modelTokenFile,
-    githubResource: 'api.github.com:443',
-    githubReadToken: job.input.repositoryReadToken,
+    ...(job.input.scm === 'gitea'
+      ? { contextRoot: job.contextRoot }
+      : { githubResource: 'api.github.com:443', githubReadToken: job.repositoryReadToken }),
   });
   job.sandbox = sandbox;
   job.sandboxAttempted = true;
@@ -302,18 +306,20 @@ export const runAgentStage = async (
   if (job.abortRequested) {
     return { executionCause };
   }
-  const githubPreflight = await sandbox.exec(
-    ['gh', 'api', '--silent', 'installation/repositories'],
-    setupPort,
-    {},
-    { stage: 'sandbox', command: 'github-preflight' },
-  );
-  await job.readToken?.ensureFresh();
-  if (job.deadlineAt <= Date.now()) {
-    return { failure: deadlineFailure(job) };
-  }
-  if (githubPreflight.exitCode !== 0 || githubPreflight.timedOut) {
-    return { failure: { reason: 'agent' } };
+  if (job.input.scm !== 'gitea') {
+    const githubPreflight = await sandbox.exec(
+      ['gh', 'api', '--silent', 'installation/repositories'],
+      setupPort,
+      {},
+      { stage: 'sandbox', command: 'github-preflight' },
+    );
+    await job.readToken?.ensureFresh();
+    if (job.deadlineAt <= Date.now()) {
+      return { failure: deadlineFailure(job) };
+    }
+    if (githubPreflight.exitCode !== 0 || githubPreflight.timedOut) {
+      return { failure: { reason: 'agent' } };
+    }
   }
   const agentRemaining = remainingExecutionMs(job);
   if (agentRemaining <= 0) {
