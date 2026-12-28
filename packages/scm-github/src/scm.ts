@@ -1,15 +1,57 @@
-import { MetadataInvalidationEvent, type ReviewEvent } from '@compte-rendu/contracts';
-import { handleGitHubWebhookEffect, type WebhookCoreSink } from '../../ingress/src/index';
-import { createReviewAdmission } from './review-admission';
-import { createGitHubStatus } from './github-status';
-import { claimHeadStatus, resetPreviousReviewVerdicts } from './review-publication';
+import {
+  MetadataInvalidationEvent,
+  type ReviewEvent,
+  type ReviewResetOperation,
+} from '@compte-rendu/contracts';
+import { handleGitHubWebhookEffect, type WebhookCoreSink, type GitHubWebhookEnv } from './webhook';
+import { createReviewAdmission, type GitHubAdmissionDependencies } from './admission';
+import { createGitHubStatus } from './status';
+import { githubPublication } from './notifications';
 import { DateTime, Effect, Option, Schema } from 'effect';
-import { currentIso, recordOperationalLog } from './core-observability';
-import type { CoreWorkerDependencies, CoreWorkerEnv } from './core-worker';
-import { refreshRepositoryMetadata } from './dashboard';
-import { createGitHubAppTokenProvider } from './github-app-token';
-import { createGitHubPublicationAdapter } from './github-review-adapter';
-import type { CoreScmAdapter, ScmPorts } from './scm-platform';
+import {
+  currentIso,
+  recordOperationalLog,
+  type CheckRunStore,
+  type MetadataStore,
+  type RenewRunnerReadToken,
+  type ReviewCheckSetupDefer,
+  type ReviewJob,
+  type ScmPublicationAdapter,
+  type CoreScmAdapter,
+} from '@compte-rendu/scm';
+import type { GitHubAdapter } from './adapter';
+import { refreshRepositoryMetadata } from './metadata';
+import { createGitHubAppTokenProvider } from './app-token';
+import { createGitHubPublicationAdapter } from './review-adapter';
+
+export interface GitHubEnv extends Partial<GitHubWebhookEnv> {
+  GITHUB_APP_ID?: string;
+  GITHUB_APP_PRIVATE_KEY?: string;
+  GITHUB_CHECK_NAME?: string;
+  DASHBOARD_ORIGIN?: string;
+}
+
+export interface GitHubDependencies {
+  github?: GitHubAdapter;
+  getReadInstallationToken?: RenewRunnerReadToken;
+}
+
+interface ScmPorts extends Omit<GitHubAdmissionDependencies, 'github' | 'publication' | 'status'> {
+  stateStore: GitHubAdmissionDependencies['stateStore'] & CheckRunStore & MetadataStore;
+  deferCheckSetup?: ReviewCheckSetupDefer;
+  claimHeadStatus(
+    adapter: ScmPublicationAdapter,
+    job: ReviewJob,
+  ): Effect.Effect<'current' | 'stale' | 'unavailable'>;
+  resetPreviousReviewVerdicts(
+    adapter: ScmPublicationAdapter,
+    runId: string,
+    job: ReviewJob,
+  ): Effect.Effect<
+    void | { kind: 'stale'; currentHeadSha: string },
+    { operation?: ReviewResetOperation; status?: number }
+  >;
+}
 
 const port = <A>(run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (error: unknown) => error });
@@ -57,10 +99,10 @@ const makeInvalidateMetadata = (stateStore: ScmPorts['stateStore']) =>
     );
   });
 
-export function createGitHubScm(
-  env: CoreWorkerEnv,
+export function createGitHubCoreScm(
+  env: GitHubEnv,
   ports: ScmPorts,
-  dependencies: CoreWorkerDependencies,
+  dependencies: GitHubDependencies,
 ): CoreScmAdapter & { sink: WebhookCoreSink } {
   const tokenProvider = createGitHubAppTokenProvider({
     appId: env.GITHUB_APP_ID ?? '',
@@ -83,7 +125,8 @@ export function createGitHubScm(
   });
 
   const status = createGitHubStatus(github, stateStore, ports.deferCheckSetup);
-  const admission = createReviewAdmission({ ...ports, publication: github, status });
+  const publication = githubPublication(github);
+  const admission = createReviewAdmission({ ...ports, github, publication, status });
   const sink = {
     submitReviewEvent: makeSubmitReviewEvent(stateStore, admission),
     invalidateMetadata: makeInvalidateMetadata(stateStore),
@@ -94,30 +137,28 @@ export function createGitHubScm(
       tokenProvider.getReadInstallationToken(input.installationId, input.repositoryId));
 
   return {
-    publication: github,
+    publication,
+    publicPullRequestUrl: (name, number) => `https://github.com/${name}/pull/${number}`,
     status,
     refreshMetadata,
     sink,
-    handleWebhook: (request, path, ingress) => {
-      if (path !== '/' && path !== '/webhooks/github' && !path.startsWith('/api/'))
-        return Effect.succeed(null);
-      return handleGitHubWebhookEffect(request, {
-        secret: ingress.WEBHOOK_SECRET,
+    handleWebhook: (request) =>
+      handleGitHubWebhookEffect(request, {
+        secret: env.WEBHOOK_SECRET ?? '',
         crypto: globalThis.crypto,
-        allowedInstallationIds: ingress.ALLOWED_INSTALLATION_IDS,
+        allowedInstallationIds: env.ALLOWED_INSTALLATION_IDS,
         core: sink,
         ...(log === undefined ? {} : { log }),
-      });
-    },
+      }),
     renewRunnerReadToken: mint,
     prepareRunnerClaim: Effect.fn('GitHub.prepareRunnerClaim')(function* ({ runId, job, replay }) {
       // A prepared replay resends the same handoff without repeating freshness or reset.
       if (!replay) {
-        const head = yield* claimHeadStatus(github, job);
+        const head = yield* ports.claimHeadStatus(publication, job);
         if (head !== 'current') return { kind: head };
-        const reset = yield* resetPreviousReviewVerdicts(github, stateStore, runId, job).pipe(
-          Effect.catch((error) => Effect.succeed({ kind: 'resetFailed' as const, error })),
-        );
+        const reset = yield* ports
+          .resetPreviousReviewVerdicts(publication, runId, job)
+          .pipe(Effect.catch((error) => Effect.succeed({ kind: 'resetFailed' as const, error })));
         if (reset?.kind === 'resetFailed' || reset?.kind === 'stale') return reset;
       }
       if (!github.getRepositoryUrl)

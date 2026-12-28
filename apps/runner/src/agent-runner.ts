@@ -48,7 +48,7 @@ import {
   architectRoundReached,
   markStage,
 } from './architect-disposition.js';
-import type { ScmReviewContext } from './scm-adapter.js';
+import type { ScmReviewContext } from '@compte-rendu/scm/runner';
 import { reviewSkills } from './review-skill.js';
 
 const SUBMIT_REMINDER_BUDGET_MS = 2 * 60 * 1000;
@@ -305,7 +305,9 @@ export const runAgentStage = async (
     return { executionCause };
   }
   if (context.preflight) {
-    const passed = await context.preflight(sandbox, setupPort);
+    const passed = await context.preflight((args, command) =>
+      sandbox.exec(args, setupPort, {}, { stage: 'sandbox', command }),
+    );
     if (job.deadlineAt <= Date.now()) return { failure: deadlineFailure(job) };
     if (!passed) return { failure: { reason: 'agent' } };
   }

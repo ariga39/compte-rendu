@@ -1,6 +1,7 @@
 import { readBoundedBody } from '@compte-rendu/contracts';
 import { Schema } from 'effect';
 import { HostRequestAbortError, runWithHostDeadline } from './host-request.js';
+import type { ReadTokenClient } from '@compte-rendu/scm/runner';
 
 const ReadTokenResponse = Schema.fromJsonString(
   Schema.Struct({
@@ -12,24 +13,12 @@ const ReadTokenResponse = Schema.fromJsonString(
 const READ_TOKEN_RESPONSE_MAX_BYTES = 16 * 1024;
 const READ_TOKEN_REQUEST_TIMEOUT_MS = 30 * 1000;
 
-export interface ReadTokenIdentity {
-  readonly runId: string;
-  readonly jobId: string;
-  readonly attempt: number;
-}
-
+export type { ReadTokenClient } from '@compte-rendu/scm/runner';
 export interface ReadTokenClientOptions {
   readonly url: string;
   readonly token: string;
   readonly fetch?: typeof fetch;
   readonly timeoutMs?: number;
-}
-
-export interface ReadTokenClient {
-  readonly refresh: (
-    identity: ReadTokenIdentity,
-    signal?: AbortSignal,
-  ) => Promise<{ readonly token: string; readonly expiresAt: number }>;
 }
 
 class ReadTokenRefreshError extends Schema.TaggedError<ReadTokenRefreshError>()(

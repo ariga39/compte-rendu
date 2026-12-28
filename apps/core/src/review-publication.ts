@@ -1,5 +1,5 @@
 import {
-  GitHubSha,
+  CommitSha,
   REVIEW_ATTEMPT_BUDGET_MS,
   StructuredReviewResult,
   type ArchitectAdvice,
@@ -12,20 +12,20 @@ import {
 import { Effect, Option, Schema } from 'effect';
 import type { CancellationStore } from './cancellation-store';
 import type { CheckRunStore } from './check-run-store';
-import { currentIso, recordOperationalLog } from './core-observability';
 import {
-  GitHubReviewResetError,
-  type ReviewPublicationAdapter,
+  currentIso,
+  recordOperationalLog,
+  ReviewResetError,
+  type ScmPublicationAdapter,
   type ReviewPublicationCreateResult,
   type ReviewPublicationPayload,
-} from './github-adapter-contract';
-import { reportTerminalStatus, type RunStatusReporter } from './scm-platform';
-import type { ReviewJob } from './review-records';
-import {
-  formatReviewFailureComment,
+  reportTerminalStatus,
+  type RunStatusReporter,
+  type ReviewJob,
+  type ReviewOutcome,
   formatReviewPublicationMarker,
   formatReviewPublicationPayload,
-} from './review-publication-format';
+} from '@compte-rendu/scm';
 import type { ReviewLifecycleStore } from './review-lifecycle-store';
 
 export type ReviewCompletionStateStore = ReviewLifecycleStore & CheckRunStore & CancellationStore;
@@ -39,17 +39,17 @@ export class ReviewResetFailed extends Schema.TaggedError<ReviewResetFailed>()(
 ) {}
 
 export const resetPreviousReviewVerdicts = Effect.fn('resetPreviousReviewVerdicts')(function* (
-  publisher: ReviewPublicationAdapter,
+  publisher: ScmPublicationAdapter,
   stateStore: ReviewCompletionStateStore,
   runId: string,
   job: ReviewJob,
 ) {
-  if (publisher.dismissPreviousReviews === undefined) return;
+  if (publisher.resetPreviousVerdicts === undefined) return;
   return yield* Effect.tryPromise({
     try: async () => {
       const previousRunIds = await stateStore.listPriorReviewRunIds(runId);
       if (previousRunIds.length === 0) return;
-      return await publisher.dismissPreviousReviews!({
+      return await publisher.resetPreviousVerdicts!({
         repositoryId: job.repositoryId,
         pullRequestNumber: job.pullRequestNumber,
         installationId: job.installationId,
@@ -59,7 +59,7 @@ export const resetPreviousReviewVerdicts = Effect.fn('resetPreviousReviewVerdict
     },
     catch: (error) =>
       new ReviewResetFailed(
-        error instanceof GitHubReviewResetError
+        error instanceof ReviewResetError
           ? {
               operation: error.operation,
               ...(error.status === undefined ? {} : { status: error.status }),
@@ -70,13 +70,13 @@ export const resetPreviousReviewVerdicts = Effect.fn('resetPreviousReviewVerdict
 });
 
 const ReviewPublicationTarget = Schema.Struct({
-  headSha: GitHubSha,
+  headSha: CommitSha,
   state: Schema.optional(Schema.Literals(['open', 'closed'])),
 });
 
 const ReviewPublicationCreateResult = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('created'), review: Schema.Unknown }),
-  Schema.Struct({ kind: Schema.Literal('stale'), currentHeadSha: GitHubSha }),
+  Schema.Struct({ kind: Schema.Literal('stale'), currentHeadSha: CommitSha }),
 ]);
 
 type ReviewPublicationTarget = typeof ReviewPublicationTarget.Type;
@@ -84,15 +84,12 @@ type ReviewPublicationTarget = typeof ReviewPublicationTarget.Type;
 export type ClaimHeadStatus = 'current' | 'stale' | 'unavailable';
 
 export const claimHeadStatus = Effect.fn('claimHeadStatus')(function* (
-  publisher: ReviewPublicationAdapter,
+  publisher: ScmPublicationAdapter,
   job: ReviewJob,
 ) {
-  // Without the lookup the claim cannot establish freshness, so it must fail
-  // closed. The deployed adapter always provides it.
-  if (publisher.loadReviewTarget === undefined) return 'unavailable' as const;
   return yield* Effect.tryPromise({
     try: async () => {
-      const value = await publisher.loadReviewTarget!({
+      const value = await publisher.loadReviewTarget({
         repositoryId: job.repositoryId,
         pullRequestNumber: job.pullRequestNumber,
         installationId: job.installationId,
@@ -105,6 +102,10 @@ export const claimHeadStatus = Effect.fn('claimHeadStatus')(function* (
   }).pipe(Effect.catch(() => Effect.succeed('unavailable' as const)));
 });
 
+export const notifySuperseded = (publisher: ScmPublicationAdapter, outcome: ReviewOutcome) =>
+  publisher.notifySuperseded
+    ? Effect.tryPromise(() => publisher.notifySuperseded!(outcome)).pipe(Effect.ignore)
+    : Effect.void;
 type PublicationTerminal =
   | { readonly outcome: 'published' }
   | { readonly outcome: 'superseded' }
@@ -151,7 +152,7 @@ export const recoverArchitectAdvice = (
 
 export const completeReviewEffect = Effect.fn('completeReview')(function* (
   input: { runId: string; output: unknown; reconcileClaimedAt?: string },
-  publisher: ReviewPublicationAdapter,
+  publisher: ScmPublicationAdapter,
   stateStore: ReviewCompletionStateStore,
   log: OperationalLog | undefined,
   status: RunStatusReporter,
@@ -199,22 +200,12 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
   const publishFailureNotification = Effect.fn('publishFailureNotification')(function* (
     claimed: boolean,
   ) {
-    if (!claimed) return;
-    yield* reportTerminalStatus(status, stateStore, input.runId);
-    if (publisher.createIssueComment === undefined) return;
-    const created = yield* Effect.tryPromise({
-      try: async () => {
-        await publisher.createIssueComment!({
-          repositoryId: outcome.repositoryId,
-          pullRequestNumber: outcome.pullRequestNumber,
-          installationId: outcome.installationId,
-          body: formatReviewFailureComment(input.runId),
-        });
-        return true;
-      },
-      catch: () => false,
-    }).pipe(Effect.catch(() => Effect.succeed(false)));
-    if (!created) {
+    if (claimed) yield* reportTerminalStatus(status, stateStore, input.runId);
+    if (!publisher.notifyFailure) return;
+    const created = yield* Effect.tryPromise(() =>
+      publisher.notifyFailure!({ outcome, runId: input.runId, claimed, notifyRequester: true }),
+    ).pipe(Effect.isSuccess);
+    if (claimed && !created) {
       yield* Effect.tryPromise({
         try: () => stateStore.releaseRunPublicationClaim({ runId: input.runId, occurredAt }),
         catch: () => false,
@@ -226,43 +217,12 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
     return 'completed' as const;
   }
   if (outcome.status === 'superseded') {
-    if (
-      outcome.trigger === 'manual' &&
-      outcome.commentId !== undefined &&
-      publisher.addReaction !== undefined
-    ) {
-      yield* Effect.tryPromise({
-        try: () =>
-          publisher.addReaction!({
-            repositoryId: outcome.repositoryId,
-            installationId: outcome.installationId,
-            commentId: outcome.commentId!,
-            content: 'confused',
-          }),
-        catch: () => undefined,
-      }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-    }
+    yield* notifySuperseded(publisher, outcome);
     yield* reportTerminalStatus(status, stateStore, input.runId);
     yield* recordPublicationTerminal(log, input.runId, { outcome: 'superseded' });
     return 'ignored' as const;
   }
   if (outcome.status === 'failed') {
-    if (
-      outcome.trigger === 'manual' &&
-      outcome.commentId !== undefined &&
-      publisher.addReaction !== undefined
-    ) {
-      yield* Effect.tryPromise({
-        try: () =>
-          publisher.addReaction!({
-            repositoryId: outcome.repositoryId,
-            installationId: outcome.installationId,
-            commentId: outcome.commentId!,
-            content: '-1',
-          }),
-        catch: () => undefined,
-      }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-    }
     const notificationClaimed = yield* claimFailureNotification();
     yield* publishFailureNotification(notificationClaimed);
     yield* recordPublicationTerminal(log, input.runId, {
@@ -281,21 +241,6 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
 
   let ownsPublication = false;
 
-  const manualReaction = (content: '-1' | 'confused') =>
-    outcome.trigger !== 'manual' ||
-    outcome.commentId === undefined ||
-    publisher.addReaction === undefined
-      ? Effect.succeed(undefined)
-      : Effect.tryPromise({
-          try: () =>
-            publisher.addReaction!({
-              repositoryId: outcome.repositoryId,
-              installationId: outcome.installationId,
-              commentId: outcome.commentId!,
-              content,
-            }),
-          catch: () => undefined,
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
   const latestOutcome = Effect.tryPromise({
     try: () => stateStore.getRunOutcome(input.runId),
     catch: () => undefined,
@@ -341,7 +286,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
     }
     // Take notification ownership only after the failed state is durable.
     const notificationClaimed = ownsPublication || (yield* claimFailureNotification());
-    yield* manualReaction('-1');
+
     yield* publishFailureNotification(notificationClaimed);
     return { result: 'failed' as const, settled: true };
   });
@@ -365,19 +310,14 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
   decision = decodedOutput.decision;
   architect = recoverArchitectAdvice(decodedOutput);
 
-  if (
-    publisher.loadReviewTarget === undefined ||
-    publisher.createReview === undefined ||
-    outcome.baseSha === null ||
-    outcome.headSha === null
-  ) {
+  if (outcome.baseSha === null || outcome.headSha === null) {
     return yield* completionFailed('publication_uncertain');
   }
 
   if (outcome.publicationClaimedAt === undefined) {
     const target = yield* Effect.tryPromise({
       try: () =>
-        publisher.loadReviewTarget!({
+        publisher.loadReviewTarget({
           repositoryId: outcome.repositoryId,
           pullRequestNumber: outcome.pullRequestNumber,
           installationId: outcome.installationId,
@@ -412,7 +352,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
         });
         return 'failed' as const;
       }
-      yield* manualReaction('confused');
+      yield* notifySuperseded(publisher, outcome);
       yield* reportTerminalStatus(status, stateStore, input.runId);
       yield* recordPublicationTerminal(log, input.runId, { outcome: 'superseded' });
       return 'ignored' as const;
@@ -432,22 +372,20 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
 
   const marker = formatReviewPublicationMarker(input.runId);
   const lookupMarker = () =>
-    publisher.findReviewByMarker === undefined
-      ? Effect.succeed({ ok: true as const, review: undefined })
-      : Effect.tryPromise({
-          try: () =>
-            publisher.findReviewByMarker!({
-              repositoryId: outcome.repositoryId,
-              pullRequestNumber: outcome.pullRequestNumber,
-              installationId: outcome.installationId,
-              marker,
-              expected: { headSha: outcome.headSha!, event: payload.event },
-            }),
-          catch: () => undefined,
-        }).pipe(
-          Effect.map((review) => ({ ok: true as const, review })),
-          Effect.catch(() => Effect.succeed({ ok: false as const })),
-        );
+    Effect.tryPromise({
+      try: () =>
+        publisher.findReviewByMarker({
+          repositoryId: outcome.repositoryId,
+          pullRequestNumber: outcome.pullRequestNumber,
+          installationId: outcome.installationId,
+          marker,
+          expected: { headSha: outcome.headSha!, event: payload.event },
+        }),
+      catch: () => undefined,
+    }).pipe(
+      Effect.map((review) => ({ ok: true as const, review })),
+      Effect.catch(() => Effect.succeed({ ok: false as const })),
+    );
 
   const markerLookup = yield* lookupMarker();
   if (!markerLookup.ok) {
@@ -469,7 +407,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
     // still be publishing. Never issue another POST for this run.
     const reconciledAt = yield* currentIso;
     const age = Date.parse(reconciledAt) - Date.parse(outcome.publicationClaimedAt);
-    if (publisher.findReviewByMarker !== undefined && age >= REVIEW_ATTEMPT_BUDGET_MS) {
+    if (age >= REVIEW_ATTEMPT_BUDGET_MS) {
       const failed = yield* Effect.tryPromise(() =>
         stateStore.markSchedulingFailed({
           runId: input.runId,
@@ -510,7 +448,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
 
   const publication = yield* Effect.tryPromise({
     try: () =>
-      publisher.createReview!({
+      publisher.createReview({
         repositoryId: outcome.repositoryId,
         pullRequestNumber: outcome.pullRequestNumber,
         installationId: outcome.installationId,
@@ -543,7 +481,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
       });
       return 'failed' as const;
     }
-    yield* manualReaction('confused');
+    yield* notifySuperseded(publisher, outcome);
     yield* reportTerminalStatus(status, stateStore, input.runId);
     yield* recordPublicationTerminal(log, input.runId, { outcome: 'superseded' });
     return 'ignored' as const;

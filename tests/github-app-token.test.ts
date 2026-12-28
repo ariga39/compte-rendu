@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createGitHubAppTokenProvider } from '../apps/core/src/github-app-token';
+import { createGitHubAppTokenProvider } from '@compte-rendu/scm-github';
 
 const pemFromDer = (value: ArrayBuffer) => {
   let binary = '';

@@ -6,9 +6,6 @@ const REVIEW_PUBLICATION_FOOTER =
 export const formatReviewPublicationMarker = (runId: string) =>
   `<!-- compte-rendu:run:${runId} -->`;
 
-export const formatReviewFailureComment = (runId: string) =>
-  `Review job failed. Check the reviews on this commit before retrying with \`/ai-review\`.\n\n<!-- compte-rendu:failure:run:${runId} -->`;
-
 export const formatReviewPublicationPayload = <HeadSha extends string>(input: {
   readonly runId: string;
   readonly headSha: HeadSha;

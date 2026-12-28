@@ -296,8 +296,9 @@ identity; do not grant broader access or disable protections automatically. See
 Subscribe the App to:
 
 - `Pull requests`: `opened`, `reopened`, `synchronize`, and
-  `ready_for_review` (all four are accepted by `apps/ingress/src/index.ts` for
-  same-repository Bot PRs and human-authored PRs; Core checks draft and fork eligibility).
+  `ready_for_review`. `packages/scm-github/src/webhook.ts` accepts all four for
+  same-repository Bot PRs and human-authored PRs. `packages/scm-github/src/admission.ts`
+  checks draft and fork eligibility.
 - `Issue comment`: `created`. The product path is only a comment on a pull
   request with the exact body `/ai-review`.
 

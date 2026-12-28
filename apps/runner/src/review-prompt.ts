@@ -1,4 +1,4 @@
-import type { ScmReviewContext } from './scm-adapter.js';
+import type { ScmReviewContext } from '@compte-rendu/scm/runner';
 
 type ReviewPromptInput = {
   readonly profile: ScmReviewContext['promptProfile'];

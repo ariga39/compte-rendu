@@ -16,18 +16,24 @@ import {
   type PublicTaskFailure,
   type ReviewResetOperation,
 } from '@compte-rendu/contracts';
-import { currentIso, recordOperationalLog } from './core-observability';
-import { reportExpiredClaims, reportTerminalStatus, type CoreScmAdapter } from './scm-platform';
+import {
+  currentIso,
+  recordOperationalLog,
+  reportExpiredClaims,
+  reportTerminalStatus,
+  type CoreScmAdapter,
+  type ReviewDisposition,
+  type ReviewOutcome,
+} from '@compte-rendu/scm';
 import type { CoreWorkerEnv } from './core-worker';
 import type { D1ReviewStateStore } from './review-state-store';
-import type { ReviewDisposition } from './review-records';
-import type { ReviewOutcome } from './review-records';
-import { formatReviewFailureComment } from './review-publication-format';
+import { notifySuperseded } from './review-publication';
 import { storePublicationRecord } from './publication-record';
 import {
   readDesiredRunnerConcurrency,
   type DesiredRunnerConcurrencyState,
 } from './review-configuration';
+
 const MAX_PROGRESS_BYTES = 16 * 1024;
 const MAX_READ_TOKEN_REQUEST_BYTES = 16 * 1024;
 const READ_TOKEN_RENEWAL_MARGIN_MS = 60 * 1000;
@@ -121,32 +127,16 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
       const failureTransitioned = failed && notificationClaimed && outcome.status === 'scheduled';
       const supersessionRetained =
         superseded && outcome.status === 'superseded' && outcome.resultReceivedAt === undefined;
-      if (
-        (failureTransitioned || supersessionRetained) &&
-        winner.trigger === 'manual' &&
-        winner.commentId !== undefined &&
-        publisher.addReaction !== undefined
-      ) {
-        yield* Effect.tryPromise({
-          try: () =>
-            publisher.addReaction!({
-              repositoryId: winner.repositoryId,
-              installationId: winner.installationId,
-              commentId: winner.commentId!,
-              content: supersessionRetained ? 'confused' : '-1',
-            }),
-          catch: () => undefined,
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-      }
+      if (supersessionRetained) yield* notifySuperseded(publisher, winner);
       if (failed) yield* reportTerminalStatus(scm.status, stateStore, runId);
-      if (notificationClaimed && failed && publisher.createIssueComment !== undefined) {
+      if (notificationClaimed && failed && publisher.notifyFailure) {
         yield* Effect.tryPromise({
           try: () =>
-            publisher.createIssueComment!({
-              repositoryId: winner.repositoryId,
-              pullRequestNumber: winner.pullRequestNumber,
-              installationId: winner.installationId,
-              body: formatReviewFailureComment(runId),
+            publisher.notifyFailure!({
+              outcome: winner,
+              runId,
+              claimed: notificationClaimed,
+              notifyRequester: failureTransitioned,
             }),
           catch: (error) => error,
         }).pipe(
@@ -304,22 +294,7 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           if (outcome.resultReceivedAt !== undefined) {
             return new Response(null, { status: 202 });
           }
-          if (
-            outcome.trigger === 'manual' &&
-            outcome.commentId !== undefined &&
-            publisher.addReaction !== undefined
-          ) {
-            yield* bestEffort(
-              () =>
-                publisher.addReaction!({
-                  repositoryId: outcome.repositoryId,
-                  installationId: outcome.installationId,
-                  commentId: outcome.commentId!,
-                  content: 'confused',
-                }),
-              undefined,
-            );
-          }
+          yield* notifySuperseded(publisher, outcome);
           yield* reportTerminalStatus(scm.status, stateStore, callback.runId);
           return new Response(null, { status: 202 });
         }

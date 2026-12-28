@@ -1,10 +1,12 @@
-import { createCloudflareOperationalLog } from '@compte-rendu/contracts';
-import { createGitHubScm } from './github-scm';
-import { createGiteaScm } from './gitea-scm';
-import type { ReviewCheckSetupDefer } from './review-records';
+import { createAdmissionPorts } from './review-admission';
+import { claimHeadStatus, resetPreviousReviewVerdicts } from './review-publication';
+import { createCloudflareOperationalLog, DEFAULT_REVIEW_NAME } from '@compte-rendu/contracts';
+import { createGitHubCoreScm } from '@compte-rendu/scm-github';
+import { createGiteaCoreScm } from '@compte-rendu/scm-gitea';
+import type { ReviewCheckSetupDefer } from '@compte-rendu/scm';
 import { createD1ReviewStateStore } from './review-state-store';
 import { createRunnerJobClient } from './runner-job-client';
-import type { CoreWorkerDependencies, CoreWorkerEnv } from './core-worker';
+import { scmPlatform, type CoreWorkerDependencies, type CoreWorkerEnv } from './core-worker';
 
 /**
  * Builds the Core ports that are shared by the Worker API and the typed
@@ -32,16 +34,27 @@ export const createCoreInfrastructure = (
       ? undefined
       : createRunnerJobClient({ binding: env.RUNNER, authToken: env.RUNNER_AUTH_TOKEN });
 
-  const ports = {
+  const host = {
     stateStore,
     log,
     ...(runner === undefined ? {} : { cancelRunnerJob: runner.cancelJob }),
     ...(deferCheckSetup === undefined ? {} : { deferCheckSetup }),
   };
+  const ports = { ...host, ...createAdmissionPorts(host) };
+  const reviewName = env.GITHUB_CHECK_NAME?.trim() || DEFAULT_REVIEW_NAME;
   const scm =
-    env.SCM_PLATFORM === 'gitea'
-      ? createGiteaScm(env, ports)
-      : createGitHubScm(env, ports, dependencies);
+    scmPlatform(env) === 'gitea'
+      ? createGiteaCoreScm(env, ports, reviewName)
+      : createGitHubCoreScm(
+          env,
+          {
+            ...ports,
+            claimHeadStatus,
+            resetPreviousReviewVerdicts: (adapter, runId, job) =>
+              resetPreviousReviewVerdicts(adapter, stateStore, runId, job),
+          },
+          dependencies,
+        );
 
-  return { scm, stateStore, log, runner } as const;
+  return { scm, stateStore, log, runner, reviewName } as const;
 };

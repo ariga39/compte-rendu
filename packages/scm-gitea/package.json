@@ -1,0 +1,20 @@
+{
+  "name": "@compte-rendu/scm-gitea",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./runner": {
+      "types": "./src/runner.ts",
+      "import": "./src/runner.ts"
+    }
+  },
+  "dependencies": {
+    "@compte-rendu/contracts": "workspace:*",
+    "@compte-rendu/scm": "workspace:*",
+    "effect": "4.1.5"
+  }
+}

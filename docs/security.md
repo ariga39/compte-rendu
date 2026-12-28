@@ -110,11 +110,14 @@ dependency.
 ## Source anchors
 
 - Edge dispatch and Runner authentication: `apps/dashboard/src/lib/server/application.ts`
-- GitHub webhook ingress: `apps/ingress/src/`
+- Webhook verification and normalization live in `packages/scm-github/src/webhook.ts`
+  and `packages/scm-gitea/src/webhook.ts`. `apps/ingress/src/index.ts` only re-exports
+  the GitHub webhook interface.
+- GitHub review publication uses `packages/scm-github/src/review-adapter.ts`.
 - Ownership, publication and projection: `apps/core/src/core-worker.ts`,
   `runner-protocol.ts`, `review-publication.ts`, `review-admission.ts`,
   `review-lifecycle-store.ts`, `check-run-store.ts`, `cancellation-store.ts`,
-  `dashboard-metadata-store.ts`, `github-review-adapter.ts`, `dashboard.ts`
+  `dashboard-metadata-store.ts`, `dashboard.ts`
 - Runner and runtimes: `apps/runner/src/runner.ts`, `sandbox-runtime-*.ts`
 - Grant and upstream boundaries: `apps/inference-worker/src/grants.ts`, `relay.ts`
 - Agent permissions and prompt: `apps/runner/src/opencode-multi-review.ts`,

@@ -16,7 +16,7 @@ import type {
   SessionIdentity,
 } from './opencode-multi-review.js';
 import type { ProgressReporter } from './progress-reporter.js';
-import type { RunnerScmAdapter } from './scm-adapter.js';
+import type { RunnerScmAdapter } from '@compte-rendu/scm/runner';
 import type { JobSandbox, RunnerProcessResult } from './sandbox-runtime.js';
 
 export const MAX_DIAGNOSTIC_STDERR_BYTES = 4 * 1024;

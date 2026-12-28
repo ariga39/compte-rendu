@@ -2,6 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import { SandboxRuntimeKind, type RunnerProcessErrorCode } from '@compte-rendu/contracts';
 import { createMicrosandboxSandboxBackend } from './sandbox-runtime-microsandbox.js';
 import { createSbxSandboxBackend } from './sandbox-runtime-sbx.js';
+import type { SandboxScmConfig } from '@compte-rendu/scm/runner';
 
 export { SandboxRuntimeKind };
 
@@ -70,18 +71,6 @@ export type HostRun = (
  */
 export interface SandboxExecPort {
   run: HostRun;
-}
-
-export interface SandboxScmConfig {
-  readonly checkoutMode: 'clone' | 'read-only';
-  readonly readOnlyMounts: readonly string[];
-  /** A proxied credential also grants HTTPS egress to its host. */
-  readonly scmSecret?: {
-    readonly service: string;
-    readonly name: string;
-    readonly host: string;
-    readonly value: string;
-  };
 }
 
 /**

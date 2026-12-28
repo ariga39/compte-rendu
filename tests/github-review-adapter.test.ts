@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createGitHubPublicationAdapter } from '../apps/core/src/github-review-adapter';
+import { createGitHubPublicationAdapter } from '@compte-rendu/scm-github';
 
 describe('per-run dashboard Check links', () => {
   it.each([undefined, '', '  ', 'Ariga39 AI Review'])(
