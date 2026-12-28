@@ -216,6 +216,6 @@ per-repository voting framework is needed for this feature.
 - [GitHub review dismissal API and permissions](https://docs.github.com/en/rest/pulls/reviews#dismiss-a-review-for-a-pull-request)
 
 Current implementation anchors: `apps/runner/src/review-prompt.ts`,
-`packages/contracts/src/index.ts`, `apps/core/src/review-publication-format.ts`,
-and `apps/core/src/github-review-adapter.ts`. Structured results use the explicit
+`packages/contracts/src/index.ts`, `packages/scm/src/format.ts`,
+and `packages/scm-github/src/review-adapter.ts`. Structured results use the explicit
 decision and publication always verifies the review identity and state.
