@@ -10,6 +10,14 @@ They are not current deployment policy.
 
 ## Trust boundaries
 
+On [private Gitea deployments](gitea-private-deployment.md), the Worker checks
+the dashboard origin and verifies the Cloudflare Access JWT's RS256 signature,
+issuer, audience and expiration for dashboard pages and APIs. The dashboard
+is read-only. Every authorized reader can see private repository identities
+and revision details for all admitted reviews.
+
+The following table describes GitHub deployments.
+
 | Boundary                                | Control                                                                                             |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | GitHub → public Worker                  | HMAC verification, bounded payload, installation allowlist and event policy                         |
@@ -22,7 +30,7 @@ They are not current deployment policy.
 | Runner → host resources                 | Per-job runtime ownership, bounded commands, deadlines, redaction and confirmed teardown            |
 | Core module → public dashboard          | DB-only projection; unknown/private/expired repository identity removed server-side                 |
 
-The public SvelteKit Worker holds the GitHub App private key and Runner secrets.
+On GitHub deployments, the SvelteKit Worker holds the GitHub App private key and Runner secrets.
 Its Core module publishes reviews; it is an internal code boundary, not a separate
 private Worker. Only the allowlisted public API, authenticated Runner routes and
 signed webhook routes reach that module. The model's
@@ -110,6 +118,9 @@ dependency.
 ## Source anchors
 
 - Edge dispatch and Runner authentication: `apps/dashboard/src/lib/server/application.ts`
+- Gitea dashboard Access verification lives in `apps/dashboard/src/lib/server/access.ts`.
+- Dashboard identity disclosure is defined in `packages/scm-github/src/scm.ts`
+  and `packages/scm-gitea/src/index.ts`.
 - Webhook verification and normalization live in `packages/scm-github/src/webhook.ts`
   and `packages/scm-gitea/src/webhook.ts`. `apps/ingress/src/index.ts` only re-exports
   the GitHub webhook interface.

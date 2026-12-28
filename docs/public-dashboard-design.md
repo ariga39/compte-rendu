@@ -1,11 +1,16 @@
 # Public review dashboard
 
-Public task views are read-only: anyone can read review history and job details.
+This guide describes GitHub deployments. Anyone can read review history and
+job details without signing in.
 The application Worker serves these reads from Core's D1 projection. Signed-in,
 allowlisted operators can change review models through the authenticated `/settings`
 editor and can cancel eligible jobs. See
 [dashboard sign-in and model settings](review-configuration.md#dashboard-sign-in-and-model-settings)
 and the [Help Markdown](../apps/dashboard/src/lib/content/help.md).
+
+[Private Gitea deployments](gitea-private-deployment.md) require Cloudflare
+Access for dashboard pages and APIs. The dashboard is read-only. Authorized
+readers can see private repository identities, PR links, branches and commits.
 
 ## Pages and language
 
@@ -43,10 +48,10 @@ current reviews. One SQL statement reads both from the same database snapshot;
 SSR and browser refresh use that same response. History pagination continues
 through `/api/jobs`, with its existing scoped cursor and privacy projection.
 
-Public identity shows the repository/PR link, recorded source/target branches and
-base/head commits. Missing historical branch names say Not recorded. Anonymous
-rows expose none of those facts. Identity can be anonymous because it is private,
-unverified or expired; the label does not assert which.
+On GitHub deployments, public identity shows the repository/PR link, recorded
+source/target branches and base/head commits. Missing historical branch names
+say Not recorded. Private repositories and those with missing or expired
+public verification appear as anonymous reviews. The label hides the reason.
 
 Detail distinguishes queue wait, total duration and recorded milestones. Stage
 age is not a heartbeat or model execution duration. Missing/inconsistent timing
@@ -56,8 +61,8 @@ a task failed. An uncertain publication may already have posted a review.
 ## Interface and navigation
 
 The single SvelteKit Worker renders overview, history and detail HTML from the
-same DB-backed public projection used by the JSON API. Known-private and unknown
-repository identities remain anonymous in HTML as well as JSON. Responses use
+same DB-backed projection used by the JSON API. On GitHub deployments, the
+same anonymity rules apply to HTML and JSON. Responses use
 `Cache-Control: no-store`. TanStack Query prefetch/dehydrate/hydrate transfers
 the initial cache without a duplicate task fetch; browser navigation and refresh
 continue through Query. Each server request creates its own QueryClient. Only successful public query data is dehydrated for the browser. Carbon Svelte supplies components and spacing;
