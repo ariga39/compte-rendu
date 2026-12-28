@@ -21,8 +21,12 @@ export interface CoreWorkerEnv extends Partial<CoreEnv> {
     }): Promise<RelayCatalogSnapshot>;
     refreshCatalog(scheduledTime: number): Promise<void>;
   };
-  readonly GITHUB_APP_ID: string;
-  readonly GITHUB_APP_PRIVATE_KEY: string;
+  readonly SCM_PLATFORM?: 'github' | 'gitea';
+  readonly GITEA_BASE_URL?: string;
+  readonly GITEA_BOT_TOKEN?: string;
+  readonly GITEA?: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
+  readonly GITHUB_APP_ID?: string;
+  readonly GITHUB_APP_PRIVATE_KEY?: string;
   readonly DASHBOARD_ORIGIN?: string;
   readonly GITHUB_CHECK_NAME?: string;
   readonly REVIEW_CONFIGURATION_TOKEN?: string;

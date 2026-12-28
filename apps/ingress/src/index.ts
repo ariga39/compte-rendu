@@ -34,9 +34,9 @@ const supportedPullRequestActions = [
 const PullRequestAction = Schema.Literals(supportedPullRequestActions);
 const RerequestedAction = Schema.Literal('rerequested');
 const WebhookAction = Schema.Struct({ action: Schema.String });
-const InstallationId = Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)));
-const InstallationIds = Schema.Array(InstallationId).pipe(Schema.check(Schema.isMinLength(1)));
-const InstallationIdsConfig = Schema.fromJsonString(InstallationIds);
+const PositiveId = Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)));
+const PositiveIds = Schema.Array(PositiveId).pipe(Schema.check(Schema.isMinLength(1)));
+const PositiveIdsConfig = Schema.fromJsonString(PositiveIds);
 const PullRequestWebhook = Schema.Struct({
   action: PullRequestAction,
   number: Schema.Int,
@@ -146,7 +146,8 @@ export interface WebhookIngressDependencies {
 
 export interface WebhookIngressEnv {
   readonly WEBHOOK_SECRET: string;
-  readonly ALLOWED_INSTALLATION_IDS: string;
+  readonly ALLOWED_INSTALLATION_IDS?: string;
+  readonly GITEA_ALLOWED_REPOSITORY_IDS?: string;
 }
 
 const InvalidWebhookReason = Schema.Literals(['invalid_signature', 'invalid_webhook']);
@@ -189,8 +190,7 @@ const readJson = (body: string) =>
     catch: () => invalidWebhook('Webhook body is not valid JSON'),
   });
 
-const signatureBytes = (signature: string) => {
-  const hex = signature.slice('sha256='.length);
+const signatureBytes = (hex: string) => {
   const bytes = new Uint8Array(hex.length / 2);
 
   for (let index = 0; index < bytes.length; index += 1) {
@@ -203,7 +203,7 @@ const signatureBytes = (signature: string) => {
 const verifySignature = (
   body: Uint8Array<ArrayBuffer>,
   signature: string,
-  dependencies: WebhookIngressDependencies,
+  dependencies: Pick<WebhookIngressDependencies, 'secret' | 'crypto'>,
 ) =>
   Effect.gen(function* () {
     const validSignature = yield* Effect.tryPromise({
@@ -299,7 +299,7 @@ const checkInstallation = (
   dependencies: WebhookIngressDependencies,
 ) =>
   Effect.gen(function* () {
-    const allowedInstallationIds = yield* Schema.decodeUnknownEffect(InstallationIdsConfig)(
+    const allowedInstallationIds = yield* Schema.decodeUnknownEffect(PositiveIdsConfig)(
       dependencies.allowedInstallationIds,
     ).pipe(
       Effect.mapError(() =>
@@ -318,14 +318,79 @@ const checkInstallation = (
     return false;
   });
 
+const readWebhookBody = Effect.fn('readWebhookBody')(function* (request: Request) {
+  const body = yield* Effect.tryPromise({
+    try: () => readBoundedRequestBytes(request, MAX_WEBHOOK_BYTES),
+    catch: () => invalidWebhook('Webhook body could not be read'),
+  });
+  if (body === undefined) return yield* invalidWebhook('Webhook body exceeds the accepted limit');
+
+  return body;
+});
+
+const GiteaWebhook = Schema.fromJsonString(
+  Schema.Struct({
+    action: Schema.Literals(['opened', 'reopened', 'synchronized', 'ready_for_review', 'edited']),
+    repository: Schema.Struct({ id: PositiveId }),
+    pull_request: Schema.Struct({
+      number: PositiveId,
+      state: Schema.Literal('open'),
+      draft: Schema.Literal(false),
+      merged: Schema.optional(Schema.Literal(false)),
+      base: Schema.Struct({ repo_id: PositiveId }),
+      head: Schema.Struct({ repo_id: PositiveId }),
+    }),
+  }),
+);
+
+export const handleGiteaWebhookEffect = (
+  request: Request,
+  env: WebhookIngressEnv,
+  submit: (intent: {
+    deliveryId: string;
+    repositoryId: number;
+    pullRequestNumber: number;
+  }) => Effect.Effect<'accepted' | 'ignored' | 'failed'>,
+) =>
+  Effect.gen(function* () {
+    const body = yield* readWebhookBody(request);
+    const signature = request.headers.get('x-gitea-signature');
+    const deliveryId = request.headers.get('x-gitea-delivery');
+    if (!signature || !/^[a-f0-9]{64}$/i.test(signature) || !deliveryId || !env.WEBHOOK_SECRET)
+      return new Response(null, { status: 400 });
+    yield* verifySignature(body, signature, {
+      secret: env.WEBHOOK_SECRET,
+      crypto: globalThis.crypto,
+    });
+    if (request.headers.get('x-gitea-event') !== 'pull_request')
+      return new Response(null, { status: 204 });
+    const payload = Schema.decodeUnknownOption(GiteaWebhook)(new TextDecoder().decode(body));
+    if (Option.isNone(payload)) return new Response(null, { status: 204 });
+    const allowed = Schema.decodeUnknownOption(PositiveIdsConfig)(env.GITEA_ALLOWED_REPOSITORY_IDS);
+    if (Option.isNone(allowed)) return new Response(null, { status: 503 });
+    const { repository, pull_request: pull } = payload.value;
+    if (
+      !allowed.value.includes(repository.id) ||
+      pull.base.repo_id !== repository.id ||
+      pull.head.repo_id !== repository.id
+    )
+      return new Response(null, { status: 204 });
+    const result = yield* submit({
+      deliveryId,
+      repositoryId: repository.id,
+      pullRequestNumber: pull.number,
+    });
+    return new Response(null, {
+      status: result === 'failed' ? 503 : result === 'ignored' ? 204 : 202,
+    });
+  }).pipe(
+    Effect.catchTag('InvalidWebhook', () => Effect.succeed(new Response(null, { status: 400 }))),
+    Effect.catchDefect(() => Effect.succeed(new Response(null, { status: 503 }))),
+  );
+
 const processWebhook = (request: Request, dependencies: WebhookIngressDependencies) =>
   Effect.gen(function* () {
-    const body = yield* Effect.tryPromise({
-      try: () => readBoundedRequestBytes(request, MAX_WEBHOOK_BYTES),
-      catch: () => invalidWebhook('Webhook body could not be read'),
-    });
-    if (body === undefined) return yield* invalidWebhook('Webhook body exceeds the accepted limit');
-
+    const body = yield* readWebhookBody(request);
     const signature = yield* Schema.decodeUnknownEffect(Signature)(
       request.headers.get('x-hub-signature-256'),
     ).pipe(
@@ -333,7 +398,7 @@ const processWebhook = (request: Request, dependencies: WebhookIngressDependenci
         invalidWebhook('Webhook signature is missing or malformed', 'invalid_signature'),
       ),
     );
-    yield* verifySignature(body, signature, dependencies);
+    yield* verifySignature(body, signature.slice('sha256='.length), dependencies);
 
     const decodedJson = yield* readJson(new TextDecoder().decode(body));
     const action = yield* Schema.decodeUnknownEffect(WebhookAction)(decodedJson).pipe(

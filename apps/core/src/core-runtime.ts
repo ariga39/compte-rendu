@@ -12,7 +12,8 @@ import { currentIso, recordOperationalLog } from './core-observability';
 import type { CoreWorkerDependencies, CoreWorkerEnv } from './core-worker';
 import { createJobControl } from './job-control';
 import { readPublicationRecord } from './publication-record';
-import { createReviewAdmission } from './review-admission';
+import { createGiteaAdapter } from './gitea';
+import { admitGiteaReview, createReviewAdmission } from './review-admission';
 import { publishTerminalCheck } from './review-publication';
 import { handleReviewConfiguration, refreshReviewCatalog } from './review-configuration';
 import type { ReviewCheckSetupDefer } from './review-records';
@@ -47,6 +48,9 @@ export const makeCoreRuntimeHost = (context?: WaitUntil): CoreRuntimeHost =>
       };
 
 export interface CoreRuntimeShape {
+  readonly submitGiteaReview: (
+    intent: Parameters<typeof admitGiteaReview>[2],
+  ) => Effect.Effect<'accepted' | 'ignored' | 'failed'>;
   readonly submitReviewEvent: (
     event: typeof ReviewEvent.Type,
   ) => Effect.Effect<'accepted' | 'failed', unknown>;
@@ -139,13 +143,14 @@ export const makeCoreRuntime = (
     env,
     dependencies,
   );
-  const admission = createReviewAdmission({
+  const admissionDependencies = {
     github,
     stateStore,
     log,
     ...(runner === undefined ? {} : { cancelRunnerJob: runner.cancelJob }),
     ...(host.deferCheckSetup === undefined ? {} : { deferCheckSetup: host.deferCheckSetup }),
-  });
+  };
+  const admission = createReviewAdmission(admissionDependencies);
   const protocol = createRunnerProtocol({
     env,
     stateStore,
@@ -308,6 +313,8 @@ export const makeCoreRuntime = (
     );
 
   return {
+    submitGiteaReview: (intent) =>
+      admitGiteaReview(admissionDependencies, createGiteaAdapter(env), intent),
     submitReviewEvent: makeSubmitReviewEvent(stateStore, admission),
     invalidateMetadata: makeInvalidateMetadata(stateStore),
     claimRunnerJob: (request) => protocol.handleRunnerClaim(request),
