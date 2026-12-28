@@ -15,7 +15,10 @@ export * from './usage.ts';
 
 export const RETRY_REVIEW_ACTION = 'retry_review';
 export const DEFAULT_REVIEW_NAME = 'Compte-rendu review';
-export const PublicDashboardConfig = Schema.Struct({ name: Schema.String });
+export const PublicDashboardConfig = Schema.Struct({
+  name: Schema.String,
+  readOnly: Schema.optionalKey(Schema.Boolean),
+});
 
 export const RUNNER_LLM_CONTROL_TIMEOUT_MS = 5000;
 export const REVIEW_ATTEMPT_BUDGET_MS = 90 * 60 * 1000;
@@ -881,18 +884,22 @@ export type PublicTaskStatus = typeof PublicTaskStatus.Type;
 export const PublicTaskDispatch = Schema.NullOr(Schema.Literals(['queued', 'claimed']));
 export type PublicTaskDispatch = typeof PublicTaskDispatch.Type;
 
+const taskIdentityFields = {
+  repositoryFullName: Schema.NonEmptyString,
+  pullRequestNumber: Schema.Int,
+  pullRequestUrl: Schema.NonEmptyString,
+  baseRef: Schema.NullOr(Schema.NonEmptyString),
+  headRef: Schema.NullOr(Schema.NonEmptyString),
+  baseSha: Schema.NullOr(CommitSha),
+  headSha: Schema.NullOr(CommitSha),
+};
 export const PublicTaskIdentity = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('public'),
-    repositoryFullName: Schema.NonEmptyString,
-    pullRequestNumber: Schema.Int,
-    pullRequestUrl: Schema.NonEmptyString,
     expiresAt: Schema.NonEmptyString,
-    baseRef: Schema.NullOr(Schema.NonEmptyString),
-    headRef: Schema.NullOr(Schema.NonEmptyString),
-    baseSha: Schema.NullOr(CommitSha),
-    headSha: Schema.NullOr(CommitSha),
+    ...taskIdentityFields,
   }),
+  Schema.Struct({ kind: Schema.Literal('private'), ...taskIdentityFields }),
   Schema.Struct({ kind: Schema.Literal('anonymous') }),
 ]);
 export type PublicTaskIdentity = typeof PublicTaskIdentity.Type;

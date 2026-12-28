@@ -1,5 +1,4 @@
 import {
-  CommitSha,
   REVIEW_PROGRESS_STAGES,
   type ArchitectDisposition,
   type ModelUsageSummary,
@@ -9,6 +8,7 @@ import {
 import type {
   ReviewRunStatus,
   MetadataStore,
+  TaskIdentitySource,
   RepositoryVisibility,
   RepositoryMetadataRow,
 } from '@compte-rendu/scm';
@@ -18,8 +18,6 @@ import {
   type D1DatabaseLike,
 } from './review-store-support';
 
-type CommitShaValue = typeof CommitSha.Type;
-
 export type { RepositoryVisibility, RepositoryMetadataRow } from '@compte-rendu/scm';
 export type PublicRunStatusValue =
   | 'scheduled'
@@ -28,7 +26,7 @@ export type PublicRunStatusValue =
   | 'superseded'
   | 'cancelled';
 
-export interface PublicRunRow {
+export interface PublicRunRow extends TaskIdentitySource {
   modelUsage?: string | null;
   reviewConfiguration?: string | null;
   decision: ReviewDecision | null;
@@ -38,11 +36,6 @@ export interface PublicRunRow {
   status: PublicRunStatusValue;
   installationId: number;
   repositoryId: number;
-  pullRequestNumber: number;
-  baseSha: CommitShaValue | null;
-  headSha: CommitShaValue | null;
-  baseRef: string | null;
-  headRef: string | null;
   createdAt: string;
   claimedAt: string | null;
   terminalAt: string | null;
@@ -60,11 +53,6 @@ export interface PublicRunRow {
   progressStage: 'checkout' | 'sandbox' | 'agent' | 'evidence' | 'cleanup' | null;
   lastProgressAt: string | null;
   progressMilestones: string | null;
-  repositoryVisibilitySnapshot: 'private' | 'public' | null;
-  legacyPublicVerifiedAt: string | null;
-  repositoryFullName: string | null;
-  repositoryVisibility: RepositoryVisibility;
-  identityExpiresAt: string | null;
 }
 
 export interface PublicOverviewCounts {

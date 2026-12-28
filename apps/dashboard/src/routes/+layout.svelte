@@ -63,7 +63,7 @@
   }
 
   provideOperator(
-    () => viewer?.operator === true,
+    () => !data.readOnly && viewer?.operator === true,
     () => loadViewer(),
   );
 
@@ -111,12 +111,14 @@
     <div class="header-account">
       {#if viewer?.signedIn}
         <span class="muted" data-testid="viewer-login">{viewer.account.login}</span>
-        <form method="POST" action={signOutHref}>
-          <Button kind="ghost" size="field" type="submit" data-testid="sign-out">
-            Sign out
-          </Button>
-        </form>
-      {:else}
+        {#if !data.readOnly}
+          <form method="POST" action={signOutHref}>
+            <Button kind="ghost" size="field" type="submit" data-testid="sign-out">
+              Sign out
+            </Button>
+          </form>
+        {/if}
+      {:else if !data.readOnly}
         <a
           class="bx--btn bx--btn--ghost"
           href={signInHref}

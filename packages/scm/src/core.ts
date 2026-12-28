@@ -1,5 +1,11 @@
 import { Effect } from 'effect';
-import type { RunnerJobInput, ReviewResetOperation } from '@compte-rendu/contracts';
+import type { RepositoryVisibility } from './stores';
+import type {
+  PublicTaskIdentity,
+  CommitSha,
+  RunnerJobInput,
+  ReviewResetOperation,
+} from '@compte-rendu/contracts';
 import type { ReviewJob, ReviewOutcome, ReviewApproval, ReviewDisposition } from './review-records';
 import type { ScmPublicationAdapter } from './publication';
 
@@ -38,10 +44,24 @@ export interface RunStatusReporter {
   report(runId: string, outcome: ReviewOutcome): Promise<boolean>;
 }
 
+export interface TaskIdentitySource {
+  pullRequestNumber: number;
+  baseSha: typeof CommitSha.Type | null;
+  headSha: typeof CommitSha.Type | null;
+  baseRef: string | null;
+  headRef: string | null;
+  repositoryVisibilitySnapshot: 'private' | 'public' | null;
+  legacyPublicVerifiedAt: string | null;
+  repositoryFullName: string | null;
+  repositoryVisibility: RepositoryVisibility;
+  identityExpiresAt: string | null;
+}
+
 export interface CoreScmAdapter {
   readonly status: RunStatusReporter;
   readonly publication: ScmPublicationAdapter;
-  readonly publicPullRequestUrl?: (name: string, number: number) => string;
+  readonly projectTaskIdentity: (row: TaskIdentitySource, now: string) => PublicTaskIdentity;
+  readonly dashboardReadOnly?: boolean;
   readonly handleWebhook: (request: Request) => Effect.Effect<Response, unknown>;
   readonly prepareRunnerClaim: (claim: {
     runId: string;

@@ -68,6 +68,8 @@ upload.
 
 ## Trust boundaries
 
+The dashboard rules below describe GitHub deployments. [Private Gitea dashboards](gitea-private-deployment.md) require Cloudflare Access and give authorized readers read-only access to private repository identities.
+
 | Boundary                                | Control                                                                                             |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | GitHub → public Worker                  | HMAC verification, bounded payload, installation allowlist and event policy                         |

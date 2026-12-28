@@ -8,7 +8,7 @@ import type {
 } from '@compte-rendu/contracts';
 
 export type TaskState = PublicTaskState;
-export type PublicIdentity = Extract<PublicTaskIdentity, { kind: 'public' }>;
+export type PublicIdentity = Exclude<PublicTaskIdentity, { kind: 'anonymous' }>;
 export type Overview = PublicOverview;
 export interface EffortSelectionEntry {
   route: string;

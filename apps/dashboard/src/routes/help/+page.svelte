@@ -1,9 +1,18 @@
 <script lang="ts">
   import Help from '#lib/content/help.md';
+  import type { PageProps } from './$types';
+  let { data }: PageProps = $props();
 </script>
 
 <article class="help">
-  <Help />
+  {#if data.readOnly}
+    <h1>Help</h1>
+    <p>This read-only dashboard is restricted to authorized readers. Overview shows active reviews. History includes completed and superseded reviews.</p>
+    <p>Open a job to see the reviewed revision, model usage and outcome. The pull request link requires access to the internal repository.</p>
+    <p>Reviews use the deployment default models. Push a new commit to update an open pull request.</p>
+  {:else}
+    <Help />
+  {/if}
 </article>
 
 <style>

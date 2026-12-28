@@ -285,3 +285,56 @@ test('a GitHub outage or expired session leaves public browsing usable', async (
   await expect(page.getByTestId('stats')).toBeVisible();
   await expect(page.getByTestId('sign-in')).toBeVisible();
 });
+
+test('read-only viewers see private revisions without account or review controls', async ({
+  page,
+  harness,
+  base,
+}) => {
+  harness.setSession(signedIn('reader@example.test', false));
+  await page.route('**/api/dashboard-config', (route) =>
+    route.fulfill({ json: { name: 'Reviews', readOnly: true } }),
+  );
+  const pullRequestUrl = 'https://forge.test/team/project/pulls/4';
+  const identity = {
+    kind: 'private',
+    repositoryFullName: 'team/project',
+    pullRequestNumber: 4,
+    pullRequestUrl,
+    baseRef: 'main',
+    headRef: 'feature',
+    baseSha: null,
+    headSha: null,
+  } as const;
+  harness.setHandler(() => ok(detailData(task({ identity }))));
+  await page.goto(base + '/jobs/run-1');
+  await expect(page.getByTestId('viewer-login')).toHaveText('reader@example.test');
+  await expect(page.getByTestId('sign-out')).toHaveCount(0);
+  await expect(page.getByTestId('cancel-review')).toHaveCount(0);
+  await expect(page.getByTestId('load-effort-details')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Open pull request', exact: true })).toHaveAttribute(
+    'href',
+    pullRequestUrl,
+  );
+  const advice = 'Reuse the queue.';
+  harness.setHandler(() =>
+    ok({
+      ...detailData(
+        task({
+          identity,
+          status: 'completed',
+          dispatch: null,
+          decision: 'comment',
+          architectDisposition: 'rewrite',
+        }),
+      ),
+      architectAdvice: { disposition: 'rewrite', advice },
+    }),
+  );
+  await page.reload();
+  await expect(page.getByText(advice)).toBeVisible();
+  await expect(page.getByText('Review published to GitHub.')).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Settings' }).click();
+  await expect(page.getByText(/dashboard is read-only/)).toBeVisible();
+  expect(harness.state.requests).not.toContain('/api/model-settings');
+});

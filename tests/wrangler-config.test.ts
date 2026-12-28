@@ -351,3 +351,53 @@ describe('Wrangler deployment tooling', () => {
     });
   });
 });
+
+it('renders an Access-only custom domain, Gitea VPC service and bot secret', () => {
+  withDeploymentFixture(({ outputs, read }) => {
+    const root = resolve(outputs('pilot').application, '../../..');
+    const config = {
+      baseUrl: 'http://forge.internal/git',
+      publicUrl: 'https://forge.test/git',
+      repositoryIds: [7, 9],
+      vpcServiceId: canonicalRunnerVpcServiceId,
+      dashboardOrigin: 'https://reviews.test',
+      teamDomain: 'team.cloudflareaccess.com',
+      aud: 'app-id',
+    };
+    writeFileSync(join(root, 'gitea.json'), JSON.stringify(config));
+    execFileSync(
+      process.execPath,
+      [
+        '--experimental-strip-types',
+        cliPath,
+        '--gitea',
+        'pilot',
+        d1DatabaseId,
+        runnerVpcServiceId,
+        'gitea.json',
+      ],
+      { cwd: root, stdio: 'pipe' },
+    );
+    const worker = parseConfigText(read('pilot').application);
+    expect(worker).toMatchObject({
+      workers_dev: false,
+      preview_urls: false,
+      routes: [{ pattern: 'reviews.test', custom_domain: true }],
+      vars: {
+        SCM_PLATFORM: 'gitea',
+        GITEA_BASE_URL: config.baseUrl,
+        GITEA_PUBLIC_URL: config.publicUrl,
+        GITEA_ALLOWED_REPOSITORY_IDS: '[7,9]',
+        DASHBOARD_ORIGIN: config.dashboardOrigin,
+        CLOUDFLARE_ACCESS_TEAM_DOMAIN: config.teamDomain,
+        CLOUDFLARE_ACCESS_AUD: config.aud,
+      },
+      vpc_services: expect.arrayContaining([
+        expect.objectContaining({ binding: 'GITEA', service_id: config.vpcServiceId }),
+        expect.objectContaining({ binding: 'RUNNER', service_id: runnerVpcServiceId }),
+      ]),
+    });
+    expect(worker.secrets?.required).toContain('GITEA_BOT_TOKEN');
+    expect(read('pilot').application).not.toContain('GITHUB');
+  });
+});
