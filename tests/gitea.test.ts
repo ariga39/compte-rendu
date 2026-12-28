@@ -635,6 +635,9 @@ it('requires a signed, current Access assertion for this application and origin'
 it('keeps only the read dashboard and independently authenticated machine endpoints', async () => {
   const { app } = fixture(access, keys.publicKey);
   const jwt = await assertion();
+  const head = await app.fetch(new Request(browser('/api/jobs', jwt), { method: 'HEAD' }));
+  expect(head.status).toBe(405);
+  expect(head.headers.get('cache-control')).toBe('no-store');
   for (const path of [
     '/auth/github',
     '/api/model-settings',

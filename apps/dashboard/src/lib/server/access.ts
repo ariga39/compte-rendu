@@ -42,6 +42,7 @@ export async function privateDashboard(
   const path = url.pathname;
   if (path === '/runner-claim' && request.method === 'HEAD') return;
   if (request.method === 'POST' && machinePaths.has(path)) return;
+  if (request.method === 'HEAD' && path.startsWith('/api/')) return deny(405);
   if (
     !['GET', 'HEAD'].includes(request.method) ||
     /^\/(auth|webhooks|runner-)/.test(path) ||
