@@ -205,7 +205,7 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
           Effect.catchDefect(() => Effect.succeed(new Response(null, { status: 503 }))),
         );
       }
-      if (env.SCM_PLATFORM === 'gitea' && request.method === 'POST') {
+      if (request.method === 'POST' && env.SCM_PLATFORM === 'gitea') {
         if (path === '/webhooks/gitea')
           return handleGiteaWebhookEffect(request, env, (intent) =>
             withCore((core) => core.submitGiteaReview(intent), context),
