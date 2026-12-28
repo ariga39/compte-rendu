@@ -1,3 +1,4 @@
+import { runScheduledMetadataRefresh } from './support/core-worker-runtime';
 import { MAX_WEBHOOK_BYTES } from '../packages/contracts/src';
 import { createHmac } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
@@ -240,4 +241,16 @@ it('supersedes active work on push and keeps the new head on delayed delivery', 
   expect(await store.getRunOutcome(runId)).toMatchObject({ status: 'superseded' });
   expect((await app.fetch(webhook('opened', pr))).status).toBe(202);
   expect(await claim()).toMatchObject({ kind: 'claimed', job: { headSha: 'c'.repeat(40) } });
+});
+
+it('skips repository metadata refresh on Gitea', async () => {
+  const database = new SqliteD1Database();
+  onTestFinished(() => database.close());
+  const summary = await runScheduledMetadataRefresh({ REVIEW_DB: database, SCM_PLATFORM: 'gitea' });
+  expect(summary).toMatchObject({
+    dispatched: 0,
+    failed: 0,
+    skipped: 'unavailable',
+    dueAtStart: null,
+  });
 });

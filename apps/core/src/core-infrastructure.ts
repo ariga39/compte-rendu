@@ -1,6 +1,7 @@
 import { createCloudflareOperationalLog } from '@compte-rendu/contracts';
-import { createGitHubAppTokenProvider } from './github-app-token';
-import { createGitHubPublicationAdapter } from './github-review-adapter';
+import { createGitHubScm } from './github-scm';
+import { createGiteaScm } from './gitea-scm';
+import type { ReviewCheckSetupDefer } from './review-records';
 import { createD1ReviewStateStore } from './review-state-store';
 import { createRunnerJobClient } from './runner-job-client';
 import type { CoreWorkerDependencies, CoreWorkerEnv } from './core-worker';
@@ -13,22 +14,16 @@ import type { CoreWorkerDependencies, CoreWorkerEnv } from './core-worker';
 export const createCoreInfrastructure = (
   env: CoreWorkerEnv,
   dependencies: CoreWorkerDependencies = {},
+  deferCheckSetup?: ReviewCheckSetupDefer,
 ) => {
-  const { tokenProvider, github } =
-    env.SCM_PLATFORM === 'gitea'
-      ? {
-          github: {},
-          tokenProvider: {
-            async getReadInstallationToken(): Promise<never> {
-              throw new Error('GitHub installation tokens are unavailable on Gitea');
-            },
-          },
-        }
-      : githubInfrastructure(env, dependencies);
   const stateStore =
     dependencies.stateStore ??
     createD1ReviewStateStore(
-      env.REVIEW_DB,
+      // Ingress can reject a delivery before any D1 binding is needed.
+      {
+        prepare: (query) => env.REVIEW_DB.prepare(query),
+        batch: (statements) => env.REVIEW_DB.batch(statements),
+      },
       env.INFERENCE_RELAY ? env.RELAY_DEFAULT_MODEL_ROUTE : undefined,
     );
   const log = dependencies.log ?? createCloudflareOperationalLog();
@@ -37,22 +32,16 @@ export const createCoreInfrastructure = (
       ? undefined
       : createRunnerJobClient({ binding: env.RUNNER, authToken: env.RUNNER_AUTH_TOKEN });
 
-  return { tokenProvider, github, stateStore, log, runner } as const;
-};
+  const ports = {
+    stateStore,
+    log,
+    ...(runner === undefined ? {} : { cancelRunnerJob: runner.cancelJob }),
+    ...(deferCheckSetup === undefined ? {} : { deferCheckSetup }),
+  };
+  const scm =
+    env.SCM_PLATFORM === 'gitea'
+      ? createGiteaScm(env, ports)
+      : createGitHubScm(env, ports, dependencies);
 
-function githubInfrastructure(env: CoreWorkerEnv, dependencies: CoreWorkerDependencies) {
-  const tokenProvider = createGitHubAppTokenProvider({
-    appId: env.GITHUB_APP_ID ?? '',
-    privateKey: env.GITHUB_APP_PRIVATE_KEY ?? '',
-    crypto: globalThis.crypto,
-  });
-  const github =
-    dependencies.github ??
-    createGitHubPublicationAdapter({
-      token: tokenProvider.getInstallationToken,
-      getReviewAuthorLogin: tokenProvider.getReviewAuthorLogin,
-      dashboardOrigin: env.DASHBOARD_ORIGIN,
-      checkName: env.GITHUB_CHECK_NAME,
-    });
-  return { tokenProvider, github };
-}
+  return { scm, stateStore, log, runner } as const;
+};

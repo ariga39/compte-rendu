@@ -17,19 +17,13 @@ import {
   type ReviewResetOperation,
 } from '@compte-rendu/contracts';
 import { currentIso, recordOperationalLog } from './core-observability';
-import type { GitHubAdapter } from './github-adapter-contract';
+import type { CoreScmAdapter } from './scm-platform';
 import type { CoreWorkerEnv } from './core-worker';
 import type { D1ReviewStateStore } from './review-state-store';
 import type { ReviewDisposition } from './review-records';
 import type { ReviewOutcome } from './review-records';
 import { formatReviewFailureComment } from './review-publication-format';
-import {
-  claimHeadStatus,
-  publishExpiredClaimChecks,
-  publishTerminalCheck,
-  resetPreviousReviewVerdicts,
-  ReviewResetFailed,
-} from './review-publication';
+import { publishExpiredClaimChecks, publishTerminalCheck } from './review-publication';
 import { storePublicationRecord } from './publication-record';
 import {
   readDesiredRunnerConcurrency,
@@ -55,18 +49,8 @@ const bestEffort = <A>(run: () => Promise<A>, fallback: A) =>
 export interface RunnerProtocolDependencies {
   readonly env: CoreWorkerEnv;
   readonly stateStore: D1ReviewStateStore;
-  readonly github: GitHubAdapter;
   readonly log?: OperationalLog;
-  readonly tokenProvider: {
-    getReadInstallationToken(
-      installationId: number,
-      repositoryId: number,
-    ): Promise<{ readonly token: string; readonly expiresAt: string }>;
-  };
-  readonly getReadInstallationToken?: (input: {
-    installationId: number;
-    repositoryId: number;
-  }) => Promise<{ readonly token: string; readonly expiresAt: string }>;
+  readonly scm: CoreScmAdapter;
   readonly completeReview: (input: {
     runId: string;
     output: unknown;
@@ -79,8 +63,8 @@ export interface RunnerProtocolDependencies {
 }
 
 export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) => {
-  const { env, stateStore, github, log, tokenProvider, completeReview, validateProgressSnapshot } =
-    dependencies;
+  const { env, stateStore, log, scm, completeReview, validateProgressSnapshot } = dependencies;
+  const { publication: github } = scm;
 
   const markRunFailed = (
     outcome: ReviewOutcome,
@@ -559,10 +543,8 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
         return new Response(null, { status: 409 });
       }
 
-      const mint =
-        dependencies.getReadInstallationToken ??
-        ((input: { installationId: number; repositoryId: number }) =>
-          tokenProvider.getReadInstallationToken(input.installationId, input.repositoryId));
+      const mint = scm.renewRunnerReadToken;
+      if (!mint) return new Response(null, { status: 503 });
       const grant = yield* port(() =>
         mint({
           installationId: initial.outcome.installationId,
@@ -571,7 +553,7 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
       );
       const expiresAtMillis = epochMilliseconds(grant.expiresAt);
       if (expiresAtMillis === undefined) {
-        return yield* Effect.fail(new Error('GitHub read token expiry is invalid'));
+        return yield* Effect.fail(new Error('read token expiry is invalid'));
       }
 
       const current = yield* liveReadTokenClaim(renewal);
@@ -719,67 +701,23 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
         | { readonly operation?: ReviewResetOperation; readonly status?: number }
         | undefined;
       const prepare = Effect.gen(function* () {
-        // A prepared replay is an idempotent resend of the same handoff, so it
-        // keeps the original decision instead of re-running freshness.
-        if (!claim.replay) {
-          const head = yield* claimHeadStatus(github, claim.job);
-          if (head === 'stale') return yield* supersedeStaleClaim();
-          if (head === 'unavailable') {
-            // A failed head lookup is a claim-confirmation failure, not a
-            // review-reset failure; keep the existing generic preparation path.
-            preparationFailure = { phase: 'scheduling', reason: 'unknown' };
-            return yield* Effect.fail(new Error('Current PR head unavailable'));
-          }
+        const prepared = yield* scm.prepareRunnerClaim(claim);
+        if (prepared.kind === 'stale') return yield* supersedeStaleClaim();
+        if (prepared.kind === 'unavailable') {
+          preparationFailure = { phase: 'scheduling', reason: 'unknown' };
+          return yield* Effect.fail(new Error('Claim preparation unavailable'));
         }
-        const reset = claim.replay
-          ? { kind: 'reset' as const }
-          : yield* resetPreviousReviewVerdicts(github, stateStore, claim.runId, claim.job).pipe(
-              Effect.match({
-                onFailure: (error) => ({ kind: 'failed' as const, error }),
-                onSuccess: (result) => result ?? { kind: 'reset' as const },
-              }),
-            );
-        if (reset.kind === 'failed') {
+        if (prepared.kind === 'resetFailed') {
           preparationFailure = { phase: 'scheduling', reason: 'review_reset_failed' };
-          if (reset.error instanceof ReviewResetFailed)
-            resetDiagnostics = {
-              ...(reset.error.operation === undefined ? {} : { operation: reset.error.operation }),
-              ...(reset.error.status === undefined ? {} : { status: reset.error.status }),
-            };
-          return yield* Effect.fail(new Error('Previous review reset failed'));
+          resetDiagnostics = prepared.error;
+          return yield* Effect.fail(prepared.error);
         }
-        if (reset.kind === 'stale') return yield* supersedeStaleClaim();
-        if (github.getRepositoryUrl === undefined)
-          return yield* Effect.fail(new Error('Repository lookup unavailable'));
-        const rawRepositoryUrl = yield* port(() =>
-          github.getRepositoryUrl!({
-            repositoryId: claim.job.repositoryId,
-            installationId: claim.job.installationId,
-          }),
-        );
-        const repositoryUrl = yield* port(() =>
-          Schema.decodeUnknownPromise(Schema.NonEmptyString)(rawRepositoryUrl),
-        );
-        const repositoryName = new URL(repositoryUrl).pathname
-          .replace(/^\//, '')
-          .replace(/\.git$/, '');
-        if (!/^[^/]+\/[^/]+$/.test(repositoryName))
-          return yield* Effect.fail(new Error('Repository identity is invalid'));
-        const readGrant = yield* port(() =>
-          (
-            dependencies.getReadInstallationToken ??
-            ((input: { installationId: number; repositoryId: number }) =>
-              tokenProvider.getReadInstallationToken(input.installationId, input.repositoryId))
-          )({
-            installationId: claim.job.installationId,
-            repositoryId: claim.job.repositoryId,
-          }),
-        );
+        const { repositoryUrl, repositoryName, readGrant } = prepared;
         const claimedAtMillis = epochMilliseconds(claimedAt);
         const readTokenExpiresAt = epochMilliseconds(readGrant.expiresAt);
         if (claimedAtMillis === undefined || readTokenExpiresAt === undefined) {
           preparationFailure = { phase: 'scheduling', reason: 'configuration' };
-          return yield* Effect.fail(new Error('Claim or GitHub read token timestamp is invalid'));
+          return yield* Effect.fail(new Error('Claim or read token timestamp is invalid'));
         }
         // Architect advice is a best-effort supplement to the primary review: a
         // failed read must not turn an otherwise valid claim into a failed run.

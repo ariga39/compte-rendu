@@ -9,11 +9,7 @@ import {
   makeCoreRuntimeHost,
   type CoreRuntimeShape,
 } from '../../../../core/src/core-runtime';
-import {
-  handleGiteaWebhookEffect,
-  handleGitHubWebhookEffect,
-  type WebhookIngressEnv,
-} from '../../../../ingress/src/index';
+import type { WebhookIngressEnv } from '../../../../ingress/src/index';
 
 export type ApplicationEnv = LoginEnv &
   CoreWorkerEnv &
@@ -43,19 +39,6 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
     use: (core: CoreRuntimeShape) => Effect.Effect<A, E>,
     context?: RequestContext,
   ) => Effect.runPromise(withCore(use, context));
-
-  const webhookDependencies = (context?: RequestContext) => ({
-    secret: env.WEBHOOK_SECRET,
-    crypto: globalThis.crypto,
-    allowedInstallationIds: env.ALLOWED_INSTALLATION_IDS,
-    core: {
-      submitReviewEvent: (event: Parameters<CoreRuntimeShape['submitReviewEvent']>[0]) =>
-        withCore((core) => core.submitReviewEvent(event), context),
-      invalidateMetadata: (event: Parameters<CoreRuntimeShape['invalidateMetadata']>[0]) =>
-        withCore((core) => core.invalidateMetadata(event), context),
-    },
-    ...(dependencies.log === undefined ? {} : { log: dependencies.log }),
-  });
 
   const runnerOperations: Record<
     string,
@@ -205,27 +188,11 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
           Effect.catchDefect(() => Effect.succeed(new Response(null, { status: 503 }))),
         );
       }
-      if (request.method === 'POST' && env.SCM_PLATFORM === 'gitea') {
-        if (path === '/webhooks/gitea')
-          return handleGiteaWebhookEffect(request, env, (intent) =>
-            withCore((core) => core.submitGiteaReview(intent), context),
-          );
-        if (path === '/' || path === '/webhooks/github' || path.startsWith('/api/'))
-          return Effect.succeed(new Response(null, { status: 404 }));
-      }
-      if (path === '/' || path === '/webhooks/github') {
-        if (request.method === 'POST')
-          return handleGitHubWebhookEffect(request, webhookDependencies(context));
-        return Effect.succeed(null);
-      }
       if (path === '/api/model-settings/effort-reset')
         return Effect.succeed(new Response(null, { status: 404 }));
-      if (path.startsWith('/api/')) {
-        // Unknown API paths retain the former ingress fallback: a non-POST
-        // method is rejected, while a POST is treated as a webhook delivery.
-        if (request.method !== 'POST') return Effect.succeed(new Response(null, { status: 405 }));
-        return handleGitHubWebhookEffect(request, webhookDependencies(context));
-      }
+      if (request.method === 'POST' && !path.startsWith('/runner-'))
+        return withCore((core) => core.handleWebhook(request, path, env), context);
+      if (path.startsWith('/api/')) return Effect.succeed(new Response(null, { status: 405 }));
       if (path.startsWith('/auth/') || path.startsWith('/runner-'))
         return Effect.succeed(new Response(null, { status: 404 }));
       return Effect.succeed(null);
@@ -250,9 +217,7 @@ export async function runApplicationScheduled(
     const core = yield* CoreRuntime;
     const [metadata, relay, recoveries] = yield* Effect.all(
       [
-        env.SCM_PLATFORM === 'gitea'
-          ? Effect.void
-          : core.refreshMetadata().pipe(Effect.catchDefect((defect) => Effect.fail(defect))),
+        core.refreshMetadata().pipe(Effect.catchDefect((defect) => Effect.fail(defect))),
         core
           .refreshCatalog(controller.scheduledTime)
           .pipe(Effect.catchDefect((defect) => Effect.fail(defect))),
