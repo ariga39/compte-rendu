@@ -17,7 +17,7 @@ import type {
   ReviewRunStatus,
   ReviewStoredStatus,
   RunnerCleanupStatus,
-} from './review-records';
+} from '@compte-rendu/scm';
 import {
   claimExpiryCutoff,
   samePullRequestBlockingClause,
@@ -365,7 +365,7 @@ export interface ReviewLifecycleStore {
     runId: string;
     jobId: string;
     attempt: number;
-    cleanup: import('./review-records').RunnerCleanupStatus;
+    cleanup: import('@compte-rendu/scm').RunnerCleanupStatus;
     executionStartedAt?: string;
     submissionCompletedAt?: string;
     cleanupCompletedAt?: string;
@@ -1001,7 +1001,7 @@ export const createReviewLifecycleStore = (
     runId: string;
     jobId: string;
     attempt: number;
-    cleanup: import('./review-records').RunnerCleanupStatus;
+    cleanup: import('@compte-rendu/scm').RunnerCleanupStatus;
     executionStartedAt?: string;
     submissionCompletedAt?: string;
     cleanupCompletedAt?: string;

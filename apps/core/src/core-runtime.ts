@@ -1,26 +1,24 @@
-import {
-  DEFAULT_REVIEW_NAME,
-  EffortJobDetail,
-  ModelRouteId,
-  REVIEW_ATTEMPT_BUDGET_MS,
-} from '@compte-rendu/contracts';
+import { EffortJobDetail, ModelRouteId, REVIEW_ATTEMPT_BUDGET_MS } from '@compte-rendu/contracts';
 import { Cause, Context, Effect, Layer, Option, Result, Schema } from 'effect';
 import { createCoreInfrastructure } from './core-infrastructure';
-import { recordOperationalLog } from './core-observability';
+import {
+  recordOperationalLog,
+  reportTerminalStatus,
+  type RefreshSummary,
+  type CoreScmAdapter,
+  type ReviewCheckSetupDefer,
+} from '@compte-rendu/scm';
 import type { CoreWorkerDependencies, CoreWorkerEnv } from './core-worker';
 import { createJobControl } from './job-control';
 import { readPublicationRecord } from './publication-record';
-import { reportTerminalStatus, type CoreScmAdapter } from './scm-platform';
 import { completeReviewEffect } from './review-publication';
 import { handleReviewConfiguration, refreshReviewCatalog } from './review-configuration';
-import type { ReviewCheckSetupDefer } from './review-records';
 import { createRunnerProtocol } from './runner-protocol';
 import {
   getDashboardOverview,
   getPublicJobDetail,
   listPublicJobs,
   validateProgressSnapshot,
-  type RefreshSummary,
 } from './dashboard';
 
 type WaitUntil = { waitUntil(task: Promise<unknown>): void };
@@ -82,7 +80,7 @@ export const makeCoreRuntime = (
   dependencies: CoreWorkerDependencies = {},
   host: CoreRuntimeHost = {},
 ): CoreRuntimeShape => {
-  const { scm, stateStore, log, runner } = createCoreInfrastructure(
+  const { scm, stateStore, log, runner, reviewName } = createCoreInfrastructure(
     env,
     dependencies,
     host.deferCheckSetup,
@@ -257,14 +255,13 @@ export const makeCoreRuntime = (
     effortDetail,
     dashboardConfig: () =>
       Effect.succeed(
-        Response.json(
-          { name: env.GITHUB_CHECK_NAME?.trim() || DEFAULT_REVIEW_NAME },
-          { headers: { 'cache-control': 'no-store' } },
-        ),
+        Response.json({ name: reviewName }, { headers: { 'cache-control': 'no-store' } }),
       ),
-    dashboardOverview: () => port(() => getDashboardOverview(stateStore)),
-    listPublicJobs: (searchParams) => port(() => listPublicJobs(stateStore, searchParams)),
-    publicJobDetail: (runId) => port(() => getPublicJobDetail(stateStore, runId)),
+    dashboardOverview: () => port(() => getDashboardOverview(stateStore, scm.publicPullRequestUrl)),
+    listPublicJobs: (searchParams) =>
+      port(() => listPublicJobs(stateStore, searchParams, scm.publicPullRequestUrl)),
+    publicJobDetail: (runId) =>
+      port(() => getPublicJobDetail(stateStore, runId, scm.publicPullRequestUrl)),
     reviewConfiguration: (request) =>
       handleReviewConfiguration(
         request,

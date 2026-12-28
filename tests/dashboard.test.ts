@@ -1,15 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
-import { runScheduledMetadataRefresh, type CoreWorkerEnv } from './support/core-worker-runtime';
-import { createCoreWorker } from './support/core-worker-runtime';
+import {
+  runScheduledMetadataRefresh,
+  type CoreWorkerEnv,
+  createCoreWorker,
+} from './support/core-worker-runtime';
 import {
   createD1ReviewStateStore,
   createGitHubPublicationAdapter,
   type D1ReviewStateStore,
   type ReviewPublicationStateStore,
 } from '../apps/core/src/index';
-import { GitHubRequestError } from '../apps/core/src/github-review-adapter';
-import { createGitHubAppTokenProvider } from '../apps/core/src/github-app-token';
-import { refreshRepositoryMetadata } from '../apps/core/src/dashboard';
+import {
+  GitHubRequestError,
+  createGitHubAppTokenProvider,
+  refreshRepositoryMetadata,
+} from '@compte-rendu/scm-github';
 import type { OperationalLogEvent, ReviewEvent } from '../packages/contracts/src';
 import { Effect } from 'effect';
 import { handleGitHubWebhookEffect } from '../apps/ingress/src/index';

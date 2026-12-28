@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createD1ReviewStateStore } from '../apps/core/src/index';
-import { createGitHubPublicationAdapter } from '../apps/core/src/github-review-adapter';
+import { createGitHubPublicationAdapter } from '@compte-rendu/scm-github';
 import { createApplication } from '../apps/dashboard/src/lib/server/application';
 import type { OperationalLogEvent } from '../packages/contracts/src';
 import { SqliteD1Database } from './support/d1-database';

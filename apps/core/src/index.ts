@@ -1,8 +1,5 @@
 export { createRunnerJobClient, type RunnerJobBinding } from './runner-job-client';
-export { createGitHubPublicationAdapter } from './github-review-adapter';
-export type { GitHubPublicationAdapterOptions } from './github-review-adapter';
-export { createGitHubAppTokenProvider } from './github-app-token';
-export type { GitHubAppTokenProvider, GitHubAppTokenProviderOptions } from './github-app-token';
+export { createGitHubPublicationAdapter } from '@compte-rendu/scm-github';
 
 export {
   ReviewJob,
@@ -19,7 +16,7 @@ export {
   type ReviewRunStatus,
   type ReviewStoredStatus,
   type RunnerCleanupStatus,
-} from './review-records';
+} from '@compte-rendu/scm';
 export type {
   PublicOverviewCounts,
   PublicRunCursor,
@@ -48,19 +45,6 @@ export {
   type D1PreparedStatementLike,
   type D1ResultLike,
 } from './review-state-store';
-export type {
-  GitHubAdapter,
-  ReviewPublicationCreateResult,
-  ReviewPublicationPayload,
-} from './github-adapter-contract';
-export {
-  claimHeadStatus,
-  completeReviewEffect,
-  resetPreviousReviewVerdicts,
-  type ClaimHeadStatus,
-  type ReviewCompletionStateStore,
-} from './review-publication';
-export { publishTerminalCheck, setupCheck, startCheckSetup } from './github-status';
-export { createReviewAdmission, type ReviewAdmissionStore } from './review-admission';
-
+export type { GitHubAdapter } from '@compte-rendu/scm-github';
+export type { ReviewPublicationCreateResult, ReviewPublicationPayload } from '@compte-rendu/scm';
 export type { CoreEnv } from './core-worker';

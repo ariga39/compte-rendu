@@ -1,8 +1,15 @@
 import { DateTime, Effect } from 'effect';
-import type { GitHubAdapter } from './github-adapter-contract';
-import type { ReviewCheckSetupDefer, ReviewJob, ReviewOutcome } from './review-records';
-import type { ReviewCompletionStateStore } from './review-publication';
-import type { RunStatusReporter } from './scm-platform';
+import type { GitHubAdapter } from './adapter';
+import type {
+  ReviewCheckSetupDefer,
+  ReviewJob,
+  ReviewOutcome,
+  OutcomeStore,
+  CheckRunStore,
+  RunStatusReporter,
+} from '@compte-rendu/scm';
+
+type CheckStore = CheckRunStore & OutcomeStore;
 
 const checkStatusForOutcome = (
   outcome: ReviewOutcome | undefined,
@@ -17,21 +24,9 @@ const checkStatusForOutcome = (
           ? 'in_progress'
           : undefined;
 
-export const publishTerminalCheck = async (input: {
-  github: GitHubAdapter;
-  stateStore: ReviewCompletionStateStore;
-  runId: string;
-}): Promise<boolean> => {
-  const { github, stateStore, runId } = input;
-  if (github.updateCheckRun === undefined) return false;
-  const outcome = await stateStore.getRunOutcome(runId);
-  if (!outcome || outcome.status === 'scheduled' || outcome.status === 'cancelled') return false;
-  return reportCheck(github, runId, outcome);
-};
-
 export const createGitHubStatus = (
   github: GitHubAdapter,
-  stateStore: ReviewCompletionStateStore,
+  stateStore: CheckStore,
   defer?: ReviewCheckSetupDefer,
 ): RunStatusReporter => ({
   setup: (runId, job) => startCheckSetup(github, stateStore, runId, job, defer),
@@ -59,9 +54,9 @@ async function reportCheck(github: GitHubAdapter, runId: string, outcome: Review
 
 const checkSetupLeaseDuration = { minutes: 1 } as const;
 
-export const setupCheck = Effect.fn('setupCheck')(function* (
+const setupCheck = Effect.fn('setupCheck')(function* (
   github: GitHubAdapter,
-  stateStore: ReviewCompletionStateStore,
+  stateStore: CheckStore,
   runId: string,
   job: ReviewJob,
 ) {
@@ -106,9 +101,9 @@ export const setupCheck = Effect.fn('setupCheck')(function* (
   }
 });
 
-export const startCheckSetup = Effect.fn('startCheckSetup')(function* (
+const startCheckSetup = Effect.fn('startCheckSetup')(function* (
   github: GitHubAdapter,
-  stateStore: ReviewCompletionStateStore,
+  stateStore: CheckStore,
   runId: string,
   job: ReviewJob,
   defer?: ReviewCheckSetupDefer,

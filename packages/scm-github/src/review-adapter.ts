@@ -6,9 +6,13 @@ import {
   RETRY_REVIEW_ACTION,
   type ReviewResetOperation,
 } from '@compte-rendu/contracts';
-import { GitHubNotFoundError, GitHubRequestError, parseRetryAfterMs } from './github-http';
-import { GitHubReviewResetError, type GitHubAdapter } from './github-adapter-contract';
-import { formatReviewPublicationMarker } from './review-publication-format';
+import { GitHubNotFoundError, GitHubRequestError, parseRetryAfterMs } from './http';
+import type { GitHubAdapter } from './adapter';
+import {
+  type ScmPublicationAdapter,
+  ReviewResetError,
+  formatReviewPublicationMarker,
+} from '@compte-rendu/scm';
 
 const Repository = Schema.Struct({
   full_name: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)),
@@ -105,7 +109,7 @@ const CheckRuns = Schema.Struct({
 
 class MarkerLookupFailed extends Error {}
 class ReviewConfirmationFailed extends Error {}
-export { GitHubNotFoundError, GitHubRequestError } from './github-http';
+export { GitHubNotFoundError, GitHubRequestError } from './http';
 
 type TokenProvider = string | ((installationId: number, signal?: AbortSignal) => Promise<string>);
 
@@ -120,7 +124,7 @@ export interface GitHubPublicationAdapterOptions {
 
 export const createGitHubPublicationAdapter = (
   options: GitHubPublicationAdapterOptions,
-): GitHubAdapter => {
+): GitHubAdapter & ScmPublicationAdapter => {
   const fetcher = options.fetch ?? globalThis.fetch;
   const apiBaseUrl = (options.apiBaseUrl ?? 'https://api.github.com').replace(/\/$/, '');
   const checkName = options.checkName?.trim() || DEFAULT_REVIEW_NAME;
@@ -182,9 +186,9 @@ export const createGitHubPublicationAdapter = (
   };
 
   const reviewResetError = (operation: ReviewResetOperation, error: unknown) =>
-    error instanceof GitHubReviewResetError
+    error instanceof ReviewResetError
       ? error
-      : new GitHubReviewResetError(
+      : new ReviewResetError(
           operation,
           error instanceof GitHubRequestError ? error.status : undefined,
         );
@@ -569,7 +573,7 @@ export const createGitHubPublicationAdapter = (
       const pullRequest = await Schema.decodeUnknownPromise(PullRequest)(pullRequestValue);
       return { headSha: pullRequest.head.sha };
     },
-    dismissPreviousReviews: async ({
+    resetPreviousVerdicts: async ({
       repositoryId,
       pullRequestNumber,
       installationId,
@@ -650,8 +654,8 @@ export const createGitHubPublicationAdapter = (
       for (const review of candidates) {
         let value: unknown;
         let responseAvailable = false;
-        let dismissalError: GitHubReviewResetError | undefined;
-        let confirmationError: GitHubReviewResetError | undefined;
+        let dismissalError: ReviewResetError | undefined;
+        let confirmationError: ReviewResetError | undefined;
         try {
           value = await requestJson(installationId, `${path}/reviews/${review.id}/dismissals`, {
             method: 'PUT',

@@ -1,7 +1,7 @@
 import type { OperationalLog } from '@compte-rendu/contracts';
 import { chmod, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { createRunnerScmFactory } from './scm-adapter.js';
+import type { RunnerScmFactory } from '@compte-rendu/scm/runner';
 import { prepareCheckout } from './checkout.js';
 import { createCommandRunner } from './execution-commands.js';
 import {
@@ -34,7 +34,7 @@ import type { RunnerProcess, SandboxBackend } from './sandbox-runtime.js';
 export type { JobExecutionInput } from './execution-job.js';
 
 export interface JobExecutorDependencies {
-  readonly createScm: ReturnType<typeof createRunnerScmFactory>;
+  readonly createScm: RunnerScmFactory;
   readonly backend: SandboxBackend;
   readonly process: RunnerProcess;
   readonly evidenceRoot: string;

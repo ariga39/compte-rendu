@@ -4,6 +4,7 @@
   "type": "module",
   "dependencies": {
     "@compte-rendu/contracts": "workspace:*",
+    "@compte-rendu/scm-github": "workspace:*",
     "effect": "4.1.5"
   }
 }

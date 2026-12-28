@@ -8,7 +8,7 @@ import type {
   ReviewCancellationState,
   ReviewCancellationWorkItem,
 } from './cancellation-store';
-import type { RunStatusReporter } from './scm-platform';
+import type { RunStatusReporter } from '@compte-rendu/scm';
 import type { ReviewLifecycleStore } from './review-lifecycle-store';
 import type { RunnerJobSubmitter } from './runner-job-client';
 

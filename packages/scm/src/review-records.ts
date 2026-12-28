@@ -1,7 +1,7 @@
 import { Schema, type Effect } from 'effect';
-import { GitHubSha, ReviewConfiguration, type ReviewDecision } from '@compte-rendu/contracts';
+import { CommitSha, ReviewConfiguration, type ReviewDecision } from '@compte-rendu/contracts';
 
-type GitHubShaValue = typeof GitHubSha.Type;
+type CommitShaValue = typeof CommitSha.Type;
 
 export const ReviewTrigger = Schema.Literals(['automatic', 'manual']);
 
@@ -10,8 +10,8 @@ export const ReviewJob = Schema.Struct({
   repositoryId: Schema.Int,
   pullRequestNumber: Schema.Int,
   installationId: Schema.Int,
-  baseSha: GitHubSha,
-  headSha: GitHubSha,
+  baseSha: CommitSha,
+  headSha: CommitSha,
   trigger: ReviewTrigger,
   commentId: Schema.optional(Schema.Int),
   repositoryVisibility: Schema.optional(Schema.Literals(['private', 'public'])),
@@ -40,8 +40,8 @@ export interface ReviewOutcome {
   installationId: number;
   repositoryId: number;
   pullRequestNumber: number;
-  baseSha: GitHubShaValue | null;
-  headSha: GitHubShaValue | null;
+  baseSha: CommitShaValue | null;
+  headSha: CommitShaValue | null;
   trigger: ReviewJob['trigger'];
   status: ReviewStoredStatus;
   createdAt: string;
@@ -73,8 +73,8 @@ export interface ReviewDeliveryRecord {
   installationId: number;
   repositoryId: number;
   pullRequestNumber: number;
-  baseSha: GitHubShaValue | null;
-  headSha: GitHubShaValue | null;
+  baseSha: CommitShaValue | null;
+  headSha: CommitShaValue | null;
   trigger: ReviewJob['trigger'];
   status: ReviewDisposition;
   occurredAt: string;
@@ -84,8 +84,8 @@ export interface ReviewApproval {
   installationId: number;
   repositoryId: number;
   pullRequestNumber: number;
-  baseSha: GitHubShaValue;
-  headSha: GitHubShaValue;
+  baseSha: CommitShaValue;
+  headSha: CommitShaValue;
 }
 
 export interface ActiveRunnerJob {

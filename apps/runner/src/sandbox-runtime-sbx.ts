@@ -1,4 +1,4 @@
-import { withoutScmEnvironment } from './scm-adapter.js';
+import { hostEnvironment } from './scm-environment.js';
 import { chmod, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Option, Schema } from 'effect';
@@ -422,7 +422,7 @@ const reconcileSbxResources = async (
 const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 
 const sbxEnvironment = (): NodeJS.ProcessEnv => ({
-  ...withoutScmEnvironment(),
+  ...hostEnvironment(),
   SSH_AUTH_SOCK: undefined,
   SSH_AGENT_PID: undefined,
 });

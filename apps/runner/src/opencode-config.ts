@@ -67,58 +67,6 @@ export const decodeReviewModelConfig = (
         })(raw),
       );
 
-// The agent uses native `agents`/`permissions` rules, and the command runner is
-// `shell`, not `bash`. Rules are ordered and last-match-wins, so the catch-all
-// deny comes first and the specific allow rules follow.
-export const shellPermissionRules: ReadonlyArray<readonly [string, 'allow' | 'deny']> = [
-  ['*', 'deny'],
-  ['gh *', 'deny'],
-  ['gh api graphql *', 'allow'],
-  ['gh pr view *', 'allow'],
-  ['git diff', 'allow'],
-  ['git diff *', 'allow'],
-  ['git grep', 'allow'],
-  ['git grep *', 'allow'],
-  ['git log', 'allow'],
-  ['git log *', 'allow'],
-  ['git log *--output*', 'deny'],
-  ['git show', 'allow'],
-  ['git show *', 'allow'],
-  ['git diff *--no-index*', 'deny'],
-  ['git diff *--output*', 'deny'],
-  ['git show *--output*', 'deny'],
-  ['git diff *--extcmd*', 'deny'],
-  ['git diff *>*', 'deny'],
-  ['git show *>*', 'deny'],
-  ['git grep *>*', 'deny'],
-  ['git grep *--open-files-in-pager*', 'deny'],
-  ['git grep *-O*', 'deny'],
-  ['gh *&*', 'deny'],
-  ['gh *;*', 'deny'],
-  ['gh *|*', 'deny'],
-  ['gh *>*', 'deny'],
-  ['gh *<*', 'deny'],
-  ['gh *$(*', 'deny'],
-  ['gh *`*', 'deny'],
-  ['gh *\n*', 'deny'],
-  ['git *&*', 'deny'],
-  ['git *;*', 'deny'],
-  ['git *|*', 'deny'],
-  ['git *>*', 'deny'],
-  ['git *<*', 'deny'],
-  ['git *$(*', 'deny'],
-  ['git *`*', 'deny'],
-  ['git *\n*', 'deny'],
-  ['npm *', 'deny'],
-  ['pnpm *', 'deny'],
-  ['python *', 'deny'],
-  ['./*', 'deny'],
-];
-
-export const localShellPermissionRules = shellPermissionRules.filter(
-  ([pattern]) => !pattern.startsWith('gh '),
-);
-
 const OpenCodeErrorEvent = Schema.Struct({ type: Schema.Literal('error') });
 const OpenCodeRecoverableError = Schema.Struct({
   type: Schema.Literal('error'),

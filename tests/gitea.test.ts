@@ -40,6 +40,8 @@ function fixture(options: Partial<ApplicationEnv> = {}) {
     pull: pr,
     status: 200,
     loseResponse: false,
+    identityStatus: 200,
+    pageSize: 50,
     totalCount: undefined as string | undefined,
     statusCode: 201,
     beforeRepo: undefined as (() => Promise<void>) | undefined,
@@ -79,7 +81,7 @@ function fixture(options: Partial<ApplicationEnv> = {}) {
         if (request.url === 'http://internal/forge/api/v1/repos/team/project/pulls/4')
           return Response.json(live.pull, { status: live.status });
         if (request.url === 'http://internal/forge/api/v1/user')
-          return Response.json({ id: 1, login: 'bot' });
+          return Response.json({ id: 1, login: 'bot' }, { status: live.identityStatus });
         if (
           request.url ===
             'http://internal/forge/api/v1/repos/team/project/statuses/' + pr.head.sha &&
@@ -92,7 +94,7 @@ function fixture(options: Partial<ApplicationEnv> = {}) {
         if (request.url.startsWith(path + '?limit=50&page=')) {
           const page = Number(new URL(request.url).searchParams.get('page'));
           live.afterListing();
-          return Response.json(reviews.slice((page - 1) * 50, page * 50), {
+          return Response.json(reviews.slice((page - 1) * live.pageSize, page * live.pageSize), {
             headers: { 'X-Total-Count': live.totalCount ?? String(reviews.length) },
           });
         }
@@ -243,6 +245,27 @@ it('ignores a missing PR and permits redelivery after an uncertain read', async 
   expect(await claim()).toMatchObject({ kind: 'claimed' });
 });
 
+it('exposes dashboard reads and leaves operator and token routes unregistered on Gitea', async () => {
+  const { app } = fixture();
+  const request = (path: string, method = 'GET') =>
+    app.fetch(new Request('https://reviews.test' + path, { method }));
+  for (const path of ['/api/dashboard', '/api/dashboard-config', '/api/jobs'])
+    expect((await request(path)).status).toBe(200);
+  for (const [path, method] of [
+    ['/auth/login', 'GET'],
+    ['/api/session', 'GET'],
+    ['/api/model-settings', 'GET'],
+    ['/api/jobs/review/cancel', 'POST'],
+    ['/api/jobs/review/effort-details', 'GET'],
+    ['/api/review-configuration', 'GET'],
+    ['/api/review-configuration/catalog', 'GET'],
+    ['/runner-read-token', 'POST'],
+    ['/webhooks/gitea', 'GET'],
+    ['/webhooks/gitea/', 'POST'],
+  ]) {
+    expect((await request(path, method)).status, path).toBe(404);
+  }
+});
 it('rejects oversized signed bodies and keeps the two webhook routes separate', async () => {
   const { app, claim } = fixture();
   expect(
@@ -398,28 +421,38 @@ it.each([
   ]);
   expect(await store.getRunOutcome(runId)).toMatchObject({ status: 'completed', decision });
 });
-it('recovers a lost POST response on page two only for the matching marker, bot, SHA and verdict', async () => {
-  const { reviews, live, callback, runId } = await running();
-  const match = {
-    id: 1,
-    state: 'COMMENT',
-    user: { login: 'bot' },
-    commit_id: pr.head.sha,
-    body: `<!-- compte-rendu:run:${runId} -->`,
-  };
-  reviews.push(
-    { ...match, state: 'APPROVED' },
-    { ...match, user: null },
-    { ...match, body: null },
-    { ...match, user: { login: 'other' } },
-    { ...match, commit_id: pr.base.sha },
-  );
-  while (reviews.length < 50) reviews.push({ ...match, body: 'unrelated' });
-  live.loseResponse = true;
+it('publishes without bot identity when no review matches the marker', async () => {
+  const { live, callback, reviews } = await running();
+  live.identityStatus = 503;
   expect((await callback()).status).toBe(202);
-  expect((await callback()).status).toBe(202);
-  expect(reviews).toHaveLength(51);
+  expect(reviews).toHaveLength(1);
 });
+it.each([5, 50])(
+  'recovers a lost POST response on page two with a page size of %i only for the matching marker, bot, SHA and verdict',
+  async (pageSize) => {
+    const { reviews, live, callback, runId } = await running();
+    const match = {
+      id: 1,
+      state: 'COMMENT',
+      user: { login: 'bot' },
+      commit_id: pr.head.sha,
+      body: `<!-- compte-rendu:run:${runId} -->`,
+    };
+    reviews.push(
+      { ...match, state: 'APPROVED' },
+      { ...match, user: null },
+      { ...match, body: null },
+      { ...match, user: { login: 'other' } },
+      { ...match, commit_id: pr.base.sha },
+    );
+    live.pageSize = pageSize;
+    while (reviews.length < pageSize) reviews.push({ ...match, body: 'unrelated' });
+    live.loseResponse = true;
+    expect((await callback()).status).toBe(202);
+    expect((await callback()).status).toBe(202);
+    expect(reviews).toHaveLength(pageSize + 1);
+  },
+);
 it.each([{ state: 'closed' }, { merged: true }, { head: { ...pr.head, sha: 'c'.repeat(40) } }])(
   'supersedes a PR changed during marker lookup %j',
   async (change) => {

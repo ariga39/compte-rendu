@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { CoreWorkerDependencies } from './support/core-worker-runtime';
-import { createCoreWorker } from './support/core-worker-runtime';
+import { type CoreWorkerDependencies, createCoreWorker } from './support/core-worker-runtime';
 import { createD1ReviewStateStore } from '../apps/core/src/review-state-store';
-import { createGitHubPublicationAdapter } from '../apps/core/src/github-review-adapter';
-import { GitHubRequestError } from '../apps/core/src/github-http';
+import { createGitHubPublicationAdapter, GitHubRequestError } from '@compte-rendu/scm-github';
 import type { ReviewEvent } from '../packages/contracts/src';
 import { scheduleReviewEvent } from './support/core-worker-harness';
 import { SqliteD1Database } from './support/d1-database';

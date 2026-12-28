@@ -10,7 +10,7 @@ import {
   RunnerTerminalCallback,
   type RunnerTerminalCallback as RunnerTerminalCallbackType,
 } from '../packages/contracts/src/index.ts';
-import { formatReviewPublicationPayload } from '../apps/core/src/review-publication-format.ts';
+import { formatReviewPublicationPayload } from '../packages/scm/src/format.ts';
 import {
   createGitHubPublicationShim,
   type GitHubPublicationShim,

@@ -85,6 +85,7 @@ async function forge(micro = false) {
             commit: { message: 'commit ' + page },
             user: { login: 'reader' },
             body: path + ' ' + page,
+            ...(reviews && i === 0 ? { body: null, user: null } : {}),
             state: 'COMMENT',
           })),
         ),
@@ -234,6 +235,7 @@ it('follows Link and X-Total-Count on capped pages and reads inline comments unp
   expect(snapshot.commits[30].commit.message).toBe('commit 2');
   expect(snapshot.comments[30].body).toBe('issues/4/comments 2');
   expect(snapshot.reviews).toHaveLength(60);
+  expect(snapshot.reviews[0]).toMatchObject({ body: null, user: null });
   expect(snapshot.reviews[50].comments).toHaveLength(50);
   expect(snapshot.reviews[50].comments[49].body).toBe('inline 50');
   expect(snapshots[0]).not.toContain(token);

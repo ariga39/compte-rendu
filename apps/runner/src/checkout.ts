@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { withoutScmEnvironment, type CheckoutSource } from './scm-adapter.js';
+import type { CheckoutSource } from '@compte-rendu/scm/runner';
+import { hostEnvironment } from './scm-environment.js';
 import type { CommandRunner } from './execution-commands.js';
 import type { ExecutionJob } from './execution-job.js';
 
@@ -29,7 +30,7 @@ export const prepareCheckout = async (
   const askpassPath = join(root, 'askpass');
   await writeFile(askpassPath, askpassScript, { mode: 0o700 });
   const env = {
-    ...withoutScmEnvironment(),
+    ...hostEnvironment(),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_LFS_SKIP_SMUDGE: '1',
