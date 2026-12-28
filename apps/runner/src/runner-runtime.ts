@@ -1,3 +1,5 @@
+import { createGitHubRunnerScm } from '@compte-rendu/scm-github/runner';
+import { giteaReadConfig, createGiteaRunnerScm } from '@compte-rendu/scm-gitea/runner';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationalLog } from '@compte-rendu/contracts';
@@ -69,6 +71,7 @@ export const createRunnerRuntime = (options: RunnerRuntimeOptions) => {
       'MODEL_SECRET_COMMAND is no longer supported: direct-provider model credentials were removed. Configure managed inference with REVIEW_MODEL_CONFIG and the callback credentials instead.',
     );
   }
+  const gitea = giteaReadConfig();
   const relayFlag = nonEmpty(process.env.RUNNER_LLM_RELAY);
   if (relayFlag !== undefined && !isEnabled(relayFlag)) {
     throw new Error(
@@ -189,6 +192,10 @@ export const createRunnerRuntime = (options: RunnerRuntimeOptions) => {
     log: options.log,
     createExecutor(timing: ExecutorTimingDependencies) {
       return createJobExecutor({
+        createScm: (input, host) =>
+          input.scm === 'gitea'
+            ? gitea && createGiteaRunnerScm(input, gitea)
+            : createGitHubRunnerScm(input, readTokenClient, host),
         backend: sandboxBackend,
         process: executeProcess,
         evidenceRoot,
@@ -204,7 +211,6 @@ export const createRunnerRuntime = (options: RunnerRuntimeOptions) => {
         progressFetch,
         grants: grantRevoker,
         llmServiceClient,
-        readTokenClient,
         serviceBaseUrl,
         modelResource,
         log: options.log,

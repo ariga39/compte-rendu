@@ -133,7 +133,9 @@ export const DEFAULT_ARCHITECT_ROUND_THRESHOLD = 3;
 export const ArchitectRoundThreshold = Schema.Int.check(Schema.isGreaterThan(0));
 export type ArchitectRoundThreshold = typeof ArchitectRoundThreshold.Type;
 
-export const GitHubSha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i));
+export const CommitSha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i));
+
+export const GitHubSha = CommitSha;
 
 export const MAX_REVIEW_RESULT_BYTES = 8 * 1024 * 1024;
 export const MAX_WEBHOOK_BYTES = 256 * 1024;
@@ -218,9 +220,11 @@ export const RunnerFailureCause = Schema.Literals([
 
 const RunnerHttpStatus = Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 599 }));
 
-export const RunnerJobInput = Schema.Struct({
+export const RepositoryName = Schema.String.check(
+  Schema.isPattern(/^(?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}$)[\w.-]+$/),
+);
+const jobFields = {
   claimDeadlineAt: Schema.optionalKey(Schema.Natural),
-  repositoryReadTokenExpiresAt: Schema.optionalKey(Schema.Natural),
   reviewConfiguration: Schema.optional(ReviewConfiguration),
   // Published, non-approve rounds of this pull request since its last
   // `approve`, observed before this attempt. Core owns the count; Runner refuses
@@ -231,13 +235,28 @@ export const RunnerJobInput = Schema.Struct({
   id: Schema.NonEmptyString,
   runId: Schema.NonEmptyString,
   attempt: Schema.Int,
-  repositoryUrl: Schema.NonEmptyString,
-  repositoryName: Schema.NonEmptyString,
   pullRequestNumber: Schema.Int,
-  baseSha: GitHubSha,
-  headSha: GitHubSha,
-  repositoryReadToken: Schema.NonEmptyString,
-});
+  baseSha: CommitSha,
+  headSha: CommitSha,
+};
+export const RunnerJobInput = Schema.Union([
+  Schema.Struct({
+    ...jobFields,
+    scm: Schema.optionalKey(Schema.Never),
+    repositoryName: Schema.NonEmptyString,
+    repositoryUrl: Schema.NonEmptyString,
+    repositoryReadToken: Schema.NonEmptyString,
+    repositoryReadTokenExpiresAt: Schema.optionalKey(Schema.Natural),
+  }),
+  Schema.Struct({
+    ...jobFields,
+    scm: Schema.Literal('gitea'),
+    repositoryName: RepositoryName,
+    repositoryUrl: Schema.optionalKey(Schema.Never),
+    repositoryReadToken: Schema.optionalKey(Schema.Never),
+    repositoryReadTokenExpiresAt: Schema.optionalKey(Schema.Never),
+  }),
+]);
 
 export const RunnerJobResponse = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -380,8 +399,8 @@ const CompleteRunnerEvidenceReference = Schema.Struct({
 const V2CallbackIdentity = {
   version: Schema.Literal(2),
   ...CallbackIdentity,
-  baseSha: GitHubSha,
-  headSha: GitHubSha,
+  baseSha: CommitSha,
+  headSha: CommitSha,
 };
 const SuccessfulRunnerResultCallbackV2 = Schema.Struct({
   ...V2CallbackIdentity,
@@ -473,8 +492,8 @@ export const PullRequestFacts = Schema.Struct({
   baseRepositoryId: Schema.Int,
   headRepositoryId: Schema.Int,
   draft: Schema.Boolean,
-  baseSha: GitHubSha,
-  headSha: GitHubSha,
+  baseSha: CommitSha,
+  headSha: CommitSha,
   baseRef: Schema.optional(Schema.NonEmptyString),
   headRef: Schema.optional(Schema.NonEmptyString),
 });
@@ -490,8 +509,8 @@ const PullRequestReviewEvent = Schema.Struct({
   baseRepositoryId: Schema.Int,
   headRepositoryId: Schema.Int,
   draft: Schema.Boolean,
-  baseSha: GitHubSha,
-  headSha: GitHubSha,
+  baseSha: CommitSha,
+  headSha: CommitSha,
   baseRef: Schema.optional(Schema.NonEmptyString),
   headRef: Schema.optional(Schema.NonEmptyString),
 });
@@ -872,8 +891,8 @@ export const PublicTaskIdentity = Schema.Union([
     expiresAt: Schema.NonEmptyString,
     baseRef: Schema.NullOr(Schema.NonEmptyString),
     headRef: Schema.NullOr(Schema.NonEmptyString),
-    baseSha: Schema.NullOr(GitHubSha),
-    headSha: Schema.NullOr(GitHubSha),
+    baseSha: Schema.NullOr(CommitSha),
+    headSha: Schema.NullOr(CommitSha),
   }),
   Schema.Struct({ kind: Schema.Literal('anonymous') }),
 ]);

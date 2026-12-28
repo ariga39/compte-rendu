@@ -110,7 +110,7 @@ const createMicrosandboxJobSandbox = (
   let catalog: string | undefined;
   let created = false;
   let closed = false;
-  let githubToken = spec.githubReadToken;
+  let secret = spec.scmSecret;
   let creating: Promise<void> | undefined;
   let rotation: Promise<RunnerProcessResult> | undefined;
   const commandFor = (exec: SandboxExecPort): MsbCommand => {
@@ -120,7 +120,7 @@ const createMicrosandboxJobSandbox = (
     const host = spec.modelResource.split(':')[0]!;
     if (
       !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$/i.test(host) ||
-      host === 'api.github.com' ||
+      host === secret?.host ||
       spec.modelResource !== host + ':443'
     )
       throw new Error('Microsandbox requires a dedicated HTTPS grant endpoint on port 443');
@@ -155,24 +155,29 @@ const createMicrosandboxJobSandbox = (
         spec.cpu,
         '--memory',
         `${spec.memoryGib}G`,
-        '--mount-dir',
-        `${spec.checkoutRoot}:${spec.checkoutRoot}:ro,uid=1000,gid=1000`,
-        '--mount-dir',
-        `${spec.configRoot}:${spec.configRoot}:ro,uid=1000,gid=1000`,
+        ...[spec.checkoutRoot, spec.configRoot, ...spec.readOnlyMounts].flatMap((path) => [
+          '--mount-dir',
+          `${path}:${path}:ro,uid=1000,gid=1000`,
+        ]),
         '--net-default',
         'deny',
         '--net-rule',
-        `allow@${host}:tcp:443,allow@api.github.com:tcp:443`,
+        `allow@${host}:tcp:443` + (secret ? `,allow@${secret.host}:tcp:443` : ''),
         '--tls-intercept',
         '--secret',
         `OPENCODE_API_KEY:headers=authorization@${host}`,
-        '--secret',
-        'GH_TOKEN:headers=authorization@api.github.com',
+        ...(secret ? ['--secret', `${secret.name}:headers=authorization@${secret.host}`] : []),
         ...env.flatMap((pair) => ['--env', pair]),
         image,
       ],
       { stage: 'sandbox', command: 'create' },
-      { env: { ...localEnvironment(), OPENCODE_API_KEY: model, GH_TOKEN: githubToken } },
+      {
+        env: {
+          ...localEnvironment(),
+          OPENCODE_API_KEY: model,
+          ...(secret ? { [secret.name]: secret.value } : {}),
+        },
+      },
     );
     if (result.exitCode !== 0 || !complete(result)) throw new SandboxCreateError(result.timedOut);
     created = true;
@@ -217,15 +222,16 @@ const createMicrosandboxJobSandbox = (
     copyOut(path, destination, exec, diagnostic, options) {
       return commandFor(exec)(['cp', `${name}:${path}`, destination], diagnostic, options);
     },
-    async updateGithubReadToken(token) {
-      githubToken = token;
+    async updateScmReadToken(token) {
+      if (!secret) throw new Error('Sandbox SCM secret unavailable');
+      secret = { ...secret, value: token };
       if (!creating) return;
       await creating;
       if (closed) throw new Error('Microsandbox is closing');
       rotation = backendCommand(
-        ['modify', name, '--secret', 'GH_TOKEN@api.github.com'],
+        ['modify', name, '--secret', `${secret.name}@${secret.host}`],
         undefined,
-        { env: { GH_TOKEN: token }, timeoutMs: 30_000 },
+        { env: { [secret.name]: token }, timeoutMs: 30_000 },
       );
       const result = await rotation;
       if (result.exitCode !== 0 || !complete(result))

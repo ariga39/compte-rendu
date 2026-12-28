@@ -1,15 +1,17 @@
+import {
+  githubPublication,
+  createReviewAdmission,
+  createGitHubStatus,
+  type GitHubAdapter,
+} from '@compte-rendu/scm-github';
+import { completeReviewEffect } from '../../apps/core/src/review-publication';
 import { Effect } from 'effect';
 import {
-  createReviewAdmission,
+  createAdmissionPorts,
   type ReviewAdmissionStore,
 } from '../../apps/core/src/review-admission';
-import type { GitHubAdapter } from '../../apps/core/src/github-adapter-contract';
 import type { OperationalLog } from '../../packages/contracts/src';
-import type {
-  CancelRunnerJob,
-  ReviewCheckSetupDefer,
-  ReviewDisposition,
-} from '../../apps/core/src/review-records';
+import type { CancelRunnerJob, ReviewCheckSetupDefer, ReviewDisposition } from '@compte-rendu/scm';
 
 /**
  * Test-edge execution of the actual typed admission and publication Effects.
@@ -23,7 +25,18 @@ export const createReviewCoordinator = (dependencies: {
   readonly deferCheckSetup?: ReviewCheckSetupDefer;
   readonly log?: OperationalLog;
 }) => {
-  const admission = createReviewAdmission(dependencies);
+  const publication = githubPublication(dependencies.github);
+  const status = createGitHubStatus(
+    dependencies.github,
+    dependencies.stateStore,
+    dependencies.deferCheckSetup,
+  );
+  const admission = createReviewAdmission({
+    ...dependencies,
+    ...createAdmissionPorts(dependencies),
+    publication,
+    status,
+  });
   return {
     handleReviewEvent: (event: unknown): Promise<ReviewDisposition> =>
       Effect.runPromise(admission.handleReviewEvent(event)),
@@ -31,6 +44,9 @@ export const createReviewCoordinator = (dependencies: {
       runId: string;
       output: unknown;
       reconcileClaimedAt?: string;
-    }): Promise<ReviewDisposition> => Effect.runPromise(admission.completeReview(input)),
+    }): Promise<ReviewDisposition> =>
+      Effect.runPromise(
+        completeReviewEffect(input, publication, dependencies.stateStore, dependencies.log, status),
+      ),
   };
 };

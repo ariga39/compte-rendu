@@ -1,29 +1,24 @@
-import {
-  DEFAULT_REVIEW_NAME,
-  EffortJobDetail,
-  MetadataInvalidationEvent,
-  ModelRouteId,
-  REVIEW_ATTEMPT_BUDGET_MS,
-  ReviewEvent,
-} from '@compte-rendu/contracts';
+import { EffortJobDetail, ModelRouteId, REVIEW_ATTEMPT_BUDGET_MS } from '@compte-rendu/contracts';
 import { Cause, Context, Effect, Layer, Option, Result, Schema } from 'effect';
 import { createCoreInfrastructure } from './core-infrastructure';
-import { currentIso, recordOperationalLog } from './core-observability';
+import {
+  recordOperationalLog,
+  reportTerminalStatus,
+  type RefreshSummary,
+  type CoreScmAdapter,
+  type ReviewCheckSetupDefer,
+} from '@compte-rendu/scm';
 import type { CoreWorkerDependencies, CoreWorkerEnv } from './core-worker';
 import { createJobControl } from './job-control';
 import { readPublicationRecord } from './publication-record';
-import { createReviewAdmission } from './review-admission';
-import { publishTerminalCheck } from './review-publication';
+import { completeReviewEffect } from './review-publication';
 import { handleReviewConfiguration, refreshReviewCatalog } from './review-configuration';
-import type { ReviewCheckSetupDefer } from './review-records';
 import { createRunnerProtocol } from './runner-protocol';
 import {
   getDashboardOverview,
   getPublicJobDetail,
   listPublicJobs,
-  refreshRepositoryMetadata,
   validateProgressSnapshot,
-  type RefreshSummary,
 } from './dashboard';
 
 type WaitUntil = { waitUntil(task: Promise<unknown>): void };
@@ -47,12 +42,7 @@ export const makeCoreRuntimeHost = (context?: WaitUntil): CoreRuntimeHost =>
       };
 
 export interface CoreRuntimeShape {
-  readonly submitReviewEvent: (
-    event: typeof ReviewEvent.Type,
-  ) => Effect.Effect<'accepted' | 'failed', unknown>;
-  readonly invalidateMetadata: (
-    event: typeof MetadataInvalidationEvent.Type,
-  ) => Effect.Effect<void, unknown>;
+  readonly handleWebhook: CoreScmAdapter['handleWebhook'];
   readonly claimRunnerJob: (request: Request) => Effect.Effect<Response, unknown>;
   readonly readRunnerConcurrency: () => Effect.Effect<Response, unknown>;
   readonly renewRunnerReadToken: (request: Request) => Effect.Effect<Response, unknown>;
@@ -80,51 +70,6 @@ export interface CoreRuntimeShape {
   readonly reviewConfiguration: (request: Request) => Effect.Effect<Response, never>;
 }
 
-const makeSubmitReviewEvent = (
-  stateStore: ReturnType<typeof createCoreInfrastructure>['stateStore'],
-  admission: ReturnType<typeof createReviewAdmission>,
-) =>
-  Effect.fn('CoreRuntime.submitReviewEvent')(function* (event: typeof ReviewEvent.Type) {
-    if (event.event === 'pull_request' && event.repositoryVisibility === 'private') {
-      const observedAt = yield* currentIso;
-      yield* Effect.tryPromise({
-        try: () =>
-          stateStore.invalidateRepositoryMetadata({
-            installationId: event.installationId,
-            repositoryId: event.repositoryId,
-            visibility: 'private',
-            updatedAt: observedAt,
-            nextRefreshAt: observedAt,
-          }),
-        catch: () => undefined,
-      }).pipe(Effect.catch(() => Effect.succeed(false)));
-    }
-
-    const disposition = yield* admission
-      .handleReviewEvent(event)
-      .pipe(Effect.catch(() => Effect.succeed('failed' as const)));
-    return disposition === 'failed' ? ('failed' as const) : ('accepted' as const);
-  });
-
-const makeInvalidateMetadata = (
-  stateStore: ReturnType<typeof createCoreInfrastructure>['stateStore'],
-) =>
-  Effect.fn('CoreRuntime.invalidateMetadata')(function* (
-    event: typeof MetadataInvalidationEvent.Type,
-  ) {
-    const decoded = yield* Schema.decodeUnknownEffect(MetadataInvalidationEvent)(event);
-    const observedAt = yield* currentIso;
-    yield* port(() =>
-      stateStore.invalidateRepositoryMetadataBatch({
-        installationId: decoded.installationId,
-        repositoryIds: decoded.repositoryIds,
-        visibility: decoded.visibility,
-        updatedAt: observedAt,
-        nextRefreshAt: observedAt,
-      }),
-    );
-  });
-
 /**
  * Builds one typed Core operation set for a single request/host lifecycle.
  * Core and Ingress orchestration runs in Effect; D1, GitHub, Runner, R2 and
@@ -135,30 +80,22 @@ export const makeCoreRuntime = (
   dependencies: CoreWorkerDependencies = {},
   host: CoreRuntimeHost = {},
 ): CoreRuntimeShape => {
-  const { tokenProvider, github, stateStore, log, runner } = createCoreInfrastructure(
+  const { scm, stateStore, log, runner, reviewName } = createCoreInfrastructure(
     env,
     dependencies,
+    host.deferCheckSetup,
   );
-  const admission = createReviewAdmission({
-    github,
-    stateStore,
-    log,
-    ...(runner === undefined ? {} : { cancelRunnerJob: runner.cancelJob }),
-    ...(host.deferCheckSetup === undefined ? {} : { deferCheckSetup: host.deferCheckSetup }),
-  });
+  const completeReview = (input: Parameters<typeof completeReviewEffect>[0]) =>
+    completeReviewEffect(input, scm.publication, stateStore, log, scm.status);
   const protocol = createRunnerProtocol({
     env,
     stateStore,
-    github,
     log,
-    tokenProvider,
-    completeReview: admission.completeReview,
+    scm,
+    completeReview,
     validateProgressSnapshot,
-    ...(dependencies.getReadInstallationToken === undefined
-      ? {}
-      : { getReadInstallationToken: dependencies.getReadInstallationToken }),
   });
-  const jobControl = createJobControl(stateStore, github, runner, log);
+  const jobControl = createJobControl(stateStore, scm.status, runner, log);
 
   const reconcilePublications = Effect.fn('CoreRuntime.reconcilePublications')(function* (
     now: number,
@@ -199,7 +136,7 @@ export const makeCoreRuntime = (
           );
         }
         reason = 'publication';
-        yield* admission.completeReview({
+        yield* completeReview({
           runId,
           output: publication.record.result,
           reconcileClaimedAt: outcome.publicationClaimedAt,
@@ -208,11 +145,9 @@ export const makeCoreRuntime = (
         if (!terminal || terminal.status === 'scheduled') {
           return yield* Effect.fail(new Error('Publication still pending'));
         }
-        if (terminal.status === 'completed' && terminal.checkRunId !== undefined) {
+        if (terminal.status === 'completed') {
           reason = 'check';
-          yield* Effect.tryPromise(() => publishTerminalCheck({ github, stateStore, runId })).pipe(
-            Effect.catch(() => Effect.succeed(false)),
-          );
+          yield* reportTerminalStatus(scm.status, stateStore, runId);
         }
         return true;
       }).pipe(
@@ -255,12 +190,6 @@ export const makeCoreRuntime = (
         new AggregateError(failures, 'Scheduled recovery failed: review cancellation, publication'),
       );
     }
-  });
-
-  const refreshMetadata = Effect.fn('CoreRuntime.refreshMetadata')(function* () {
-    const summary = yield* port(() => refreshRepositoryMetadata({ stateStore, github }));
-    yield* recordOperationalLog(log, { phase: 'core', outcome: 'metadata_refresh', ...summary });
-    return summary;
   });
 
   const effortDetail = (runId: string, cursor?: string, route?: string) =>
@@ -308,8 +237,7 @@ export const makeCoreRuntime = (
     );
 
   return {
-    submitReviewEvent: makeSubmitReviewEvent(stateStore, admission),
-    invalidateMetadata: makeInvalidateMetadata(stateStore),
+    handleWebhook: scm.handleWebhook,
     claimRunnerJob: (request) => protocol.handleRunnerClaim(request),
     readRunnerConcurrency: () => protocol.handleRunnerClaimHead(),
     renewRunnerReadToken: (request) => protocol.handleRunnerReadToken(request),
@@ -323,18 +251,17 @@ export const makeCoreRuntime = (
     reconcilePublications,
     reconcileRecoveries,
     refreshCatalog: (at) => refreshReviewCatalog(env.REVIEW_DB, env.INFERENCE_RELAY, at),
-    refreshMetadata,
+    refreshMetadata: scm.refreshMetadata,
     effortDetail,
     dashboardConfig: () =>
       Effect.succeed(
-        Response.json(
-          { name: env.GITHUB_CHECK_NAME?.trim() || DEFAULT_REVIEW_NAME },
-          { headers: { 'cache-control': 'no-store' } },
-        ),
+        Response.json({ name: reviewName }, { headers: { 'cache-control': 'no-store' } }),
       ),
-    dashboardOverview: () => port(() => getDashboardOverview(stateStore)),
-    listPublicJobs: (searchParams) => port(() => listPublicJobs(stateStore, searchParams)),
-    publicJobDetail: (runId) => port(() => getPublicJobDetail(stateStore, runId)),
+    dashboardOverview: () => port(() => getDashboardOverview(stateStore, scm.publicPullRequestUrl)),
+    listPublicJobs: (searchParams) =>
+      port(() => listPublicJobs(stateStore, searchParams, scm.publicPullRequestUrl)),
+    publicJobDetail: (runId) =>
+      port(() => getPublicJobDetail(stateStore, runId, scm.publicPullRequestUrl)),
     reviewConfiguration: (request) =>
       handleReviewConfiguration(
         request,

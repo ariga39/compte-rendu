@@ -16,29 +16,12 @@ import type {
   SessionIdentity,
 } from './opencode-multi-review.js';
 import type { ProgressReporter } from './progress-reporter.js';
-import type { ReadTokenLease } from './read-token-lease.js';
+import type { RunnerScmAdapter } from '@compte-rendu/scm/runner';
 import type { JobSandbox, RunnerProcessResult } from './sandbox-runtime.js';
 
 export const MAX_DIAGNOSTIC_STDERR_BYTES = 4 * 1024;
 
-export type JobExecutionInput = {
-  claimDeadlineAt?: number;
-  repositoryReadTokenExpiresAt?: number;
-  reviewConfiguration?: RunnerJobInput['reviewConfiguration'];
-  /** Published non-approve rounds this pull request already has, from Core. */
-  priorNonApproveRounds?: number;
-  /** Operator threshold for the optional Architect stage, from Core. */
-  architectRoundThreshold?: number;
-  id: string;
-  runId: string;
-  attempt: number;
-  repositoryUrl: string;
-  repositoryName: string;
-  pullRequestNumber: number;
-  baseSha: string;
-  headSha: string;
-  repositoryReadToken: string;
-};
+export type JobExecutionInput = RunnerJobInput;
 
 export type RunnerMultiReviewEvidence = {
   readonly revision: number;
@@ -88,6 +71,7 @@ export interface ExecutionJob {
   readonly handle: JobHandle;
   readonly state: ExecutionJobState;
   readonly input: JobExecutionInput;
+  scm?: RunnerScmAdapter;
   readonly id: string;
   readonly sandboxName: string;
   usage?: ModelUsageSummary;
@@ -131,7 +115,6 @@ export interface ExecutionJob {
   claimDeadlineAt: number;
   deadlineAt: number;
   deadlineLimit: 'claim' | 'credential';
-  readToken?: ReadTokenLease;
   processCredentialValues: string[];
   executionStartedAt?: string;
   submissionCompletedAt?: string;
@@ -139,10 +122,8 @@ export interface ExecutionJob {
   progress?: ProgressReporter;
 }
 
-export const readTokenSecretValues = (job: ExecutionJob): string[] =>
-  [...new Set([job.input.repositoryReadToken, ...(job.readToken?.secrets ?? [])])].filter(
-    (value) => value.length > 0,
-  );
+export const repositoryRedactions = (job: ExecutionJob) =>
+  job.scm ? [job.scm.checkoutSource.repositoryUrl] : [];
 
 export const trackProcessCredentialValues = (
   job: ExecutionJob,
@@ -156,7 +137,7 @@ export const trackProcessCredentialValues = (
 
 export const jobCredentialValues = (job: ExecutionJob): string[] =>
   [
-    ...new Set([...readTokenSecretValues(job), job.grantToken, ...job.processCredentialValues]),
+    ...new Set([...(job.scm?.secrets ?? []), job.grantToken, ...job.processCredentialValues]),
   ].filter((value): value is string => value !== undefined && value.length > 0);
 
 export const remainingExecutionMs = (job: ExecutionJob) => Math.max(0, job.deadlineAt - Date.now());
@@ -173,11 +154,10 @@ export const deadlineFailure = (job: ExecutionJob): NonNullable<ExecutionJobStat
 export const boundedDiagnostic = (job: ExecutionJob, value: string | undefined) => {
   if (value === undefined || value.length === 0) return undefined;
   let sanitized = value;
-  for (const secret of [...readTokenSecretValues(job), job.grantToken]) {
-    if (secret !== undefined && secret.length > 0)
-      sanitized = sanitized.replaceAll(secret, '[redacted]');
-  }
-  sanitized = sanitized.replaceAll(job.input.repositoryUrl, '[repository]');
+  for (const secret of jobCredentialValues(job))
+    sanitized = sanitized.replaceAll(secret, '[redacted]');
+  for (const url of repositoryRedactions(job))
+    sanitized = sanitized.replaceAll(url, '[repository]');
   sanitized = Array.from(sanitized, (character) => {
     const code = character.charCodeAt(0);
     return code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 126)

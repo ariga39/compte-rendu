@@ -3,23 +3,25 @@ import {
   createCloudflareOperationalLog,
   verifyBearerToken,
 } from '@compte-rendu/contracts';
+import type { WebhookEnv } from '@compte-rendu/scm';
 import { Effect, Result } from 'effect';
 import { authRoute, noStore, requireOperator, sessionViewer } from './auth';
 import { modelSettings, type LoginEnv } from './model-settings';
 import { handleRunnerLlmControl } from '../../../../core/src/runner-llm-control';
-import type { CoreWorkerDependencies, CoreWorkerEnv } from '../../../../core/src/core-worker';
+import {
+  scmPlatform,
+  type CoreWorkerDependencies,
+  type CoreWorkerEnv,
+} from '../../../../core/src/core-worker';
 import {
   CoreRuntime,
   makeCoreRuntimeHost,
   type CoreRuntimeShape,
 } from '../../../../core/src/core-runtime';
-import { handleGitHubWebhookEffect, type WebhookIngressEnv } from '../../../../ingress/src/index';
 
 export type ApplicationEnv = LoginEnv &
   CoreWorkerEnv &
-  WebhookIngressEnv & {
-    readonly RUNNER_CALLBACK_TOKEN?: string;
-  };
+  WebhookEnv & { readonly RUNNER_CALLBACK_TOKEN?: string };
 
 type RequestContext = { waitUntil(task: Promise<unknown>): void };
 const emptyNoStore = (status: number) =>
@@ -43,37 +45,73 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
     context?: RequestContext,
   ) => Effect.runPromise(withCore(use, context));
 
-  const webhookDependencies = (context?: RequestContext) => ({
-    secret: env.WEBHOOK_SECRET,
-    crypto: globalThis.crypto,
-    allowedInstallationIds: env.ALLOWED_INSTALLATION_IDS,
-    core: {
-      submitReviewEvent: (event: Parameters<CoreRuntimeShape['submitReviewEvent']>[0]) =>
-        withCore((core) => core.submitReviewEvent(event), context),
-      invalidateMetadata: (event: Parameters<CoreRuntimeShape['invalidateMetadata']>[0]) =>
-        withCore((core) => core.invalidateMetadata(event), context),
-    },
-    ...(dependencies.log === undefined ? {} : { log: dependencies.log }),
-  });
-
   const runnerOperations: Record<
     string,
     (core: CoreRuntimeShape, request: Request) => Effect.Effect<Response, unknown>
   > = {
     '/runner-claim': (core, request) => core.claimRunnerJob(request),
-    '/runner-read-token': (core, request) => core.renewRunnerReadToken(request),
     '/runner-callback': (core, request) => core.handleRunnerCallback(request),
     '/runner-evidence': (core, request) => core.handleRunnerEvidence(request),
     '/runner-progress': (core, request) => core.handleRunnerProgress(request),
   };
 
-  const select = (
+  type Edge = (
     request: Request,
+    url: URL,
     context?: RequestContext,
-  ): Effect.Effect<Response | null, unknown> =>
-    Effect.suspend(() => {
-      const url = new URL(request.url);
+  ) => Effect.Effect<Response | null, unknown>;
+  const runnerRoutes =
+    (operations: typeof runnerOperations) =>
+    (request: Request, path: string, context?: RequestContext) => {
+      if (path.startsWith('/runner-llm/'))
+        return handleRunnerLlmControl(request, env, env.RUNNER_CALLBACK_TOKEN);
+      const runnerOperation = operations[path];
+      if (runnerOperation !== undefined) {
+        const isClaimHead = path === '/runner-claim' && request.method === 'HEAD';
+        if (request.method !== 'POST' && !isClaimHead)
+          return Effect.succeed(new Response(null, { status: 405 }));
+        return Effect.gen(function* () {
+          const authorized = yield* Effect.promise(() => runnerAuthorized(request, env));
+          if (!authorized) return new Response(null, { status: 401 });
+          return yield* withCore(
+            (core) => (isClaimHead ? core.readRunnerConcurrency() : runnerOperation(core, request)),
+            context,
+          );
+        }).pipe(
+          Effect.catch(() => Effect.succeed(new Response(null, { status: 503 }))),
+          Effect.catchDefect(() => Effect.succeed(new Response(null, { status: 503 }))),
+        );
+      }
+      return undefined;
+    };
+  const dashboardRead = (request: Request, url: URL) => {
+    const path = url.pathname;
+    if (path === '/api/dashboard-config' && request.method === 'GET')
+      return withCore((core) => core.dashboardConfig());
+    const publicRead =
+      path === '/api/dashboard'
+        ? () => withCore((core) => core.dashboardOverview())
+        : path === '/api/jobs'
+          ? () => withCore((core) => core.listPublicJobs(url.searchParams))
+          : /^\/api\/jobs\/[^/]+$/.test(path)
+            ? () => withCore((core) => core.publicJobDetail(path.slice('/api/jobs/'.length)))
+            : undefined;
+    if (request.method === 'GET' && publicRead !== undefined)
+      return publicRead().pipe(
+        Effect.catch(() => Effect.succeed(emptyNoStore(503))),
+        Effect.catchDefect(() => Effect.succeed(emptyNoStore(503))),
+      );
+    return undefined;
+  };
+  const githubEdge = (): Edge => {
+    const runner = runnerRoutes({
+      ...runnerOperations,
+      '/runner-read-token': (core, request) => core.renewRunnerReadToken(request),
+    });
+    return (request, url, context) => {
       const path = url.pathname;
+      const machine = runner(request, path, context);
+      if (machine) return machine;
       if (path === '/api/session') return Effect.tryPromise(() => sessionViewer(request, env));
       if (path.startsWith('/auth/')) return Effect.tryPromise(() => authRoute(request, env));
       if (path === '/api/model-settings') return modelSettings(request, env);
@@ -146,8 +184,6 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
           ),
         );
       }
-      if (path.startsWith('/runner-llm/'))
-        return handleRunnerLlmControl(request, env, env.RUNNER_CALLBACK_TOKEN);
       if (path === '/api/review-configuration/catalog') {
         if (request.method !== 'GET') return Effect.succeed(new Response(null, { status: 405 }));
         const params = url.searchParams;
@@ -177,58 +213,44 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
           Effect.catch(() => Effect.succeed(emptyNoStore(503))),
           Effect.catchDefect(() => Effect.succeed(emptyNoStore(503))),
         );
-      if (path === '/api/dashboard-config' && request.method === 'GET')
-        return withCore((core) => core.dashboardConfig());
-      const publicRead =
-        path === '/api/dashboard'
-          ? () => withCore((core) => core.dashboardOverview())
-          : path === '/api/jobs'
-            ? () => withCore((core) => core.listPublicJobs(url.searchParams))
-            : path.startsWith('/api/jobs/')
-              ? () => withCore((core) => core.publicJobDetail(path.slice('/api/jobs/'.length)))
-              : undefined;
-      if (request.method === 'GET' && publicRead !== undefined)
-        return publicRead().pipe(
-          Effect.catch(() => Effect.succeed(emptyNoStore(503))),
-          Effect.catchDefect(() => Effect.succeed(emptyNoStore(503))),
-        );
-      const runnerOperation = runnerOperations[path];
-      if (runnerOperation !== undefined) {
-        const isClaimHead = path === '/runner-claim' && request.method === 'HEAD';
-        if (request.method !== 'POST' && !isClaimHead)
-          return Effect.succeed(new Response(null, { status: 405 }));
-        return Effect.gen(function* () {
-          const authorized = yield* Effect.promise(() => runnerAuthorized(request, env));
-          if (!authorized) return new Response(null, { status: 401 });
-          return yield* withCore(
-            (core) => (isClaimHead ? core.readRunnerConcurrency() : runnerOperation(core, request)),
-            context,
-          );
-        }).pipe(
-          Effect.catch(() => Effect.succeed(new Response(null, { status: 503 }))),
-          Effect.catchDefect(() => Effect.succeed(new Response(null, { status: 503 }))),
-        );
-      }
-      if (path === '/' || path === '/webhooks/github') {
-        if (request.method === 'POST')
-          return handleGitHubWebhookEffect(request, webhookDependencies(context));
-        return Effect.succeed(null);
-      }
+      const read = dashboardRead(request, url);
+      if (read) return read;
       if (path === '/api/model-settings/effort-reset')
         return Effect.succeed(new Response(null, { status: 404 }));
-      if (path.startsWith('/api/')) {
-        // Unknown API paths retain the former ingress fallback: a non-POST
-        // method is rejected, while a POST is treated as a webhook delivery.
-        if (request.method !== 'POST') return Effect.succeed(new Response(null, { status: 405 }));
-        return handleGitHubWebhookEffect(request, webhookDependencies(context));
-      }
+      if (
+        request.method === 'POST' &&
+        (path === '/' || path === '/webhooks/github' || path.startsWith('/api/'))
+      )
+        return withCore((core) => core.handleWebhook(request), context);
+      if (path.startsWith('/api/')) return Effect.succeed(new Response(null, { status: 405 }));
       if (path.startsWith('/auth/') || path.startsWith('/runner-'))
         return Effect.succeed(new Response(null, { status: 404 }));
       return Effect.succeed(null);
-    });
-
+    };
+  };
+  const giteaEdge = (): Edge => {
+    const runner = runnerRoutes(runnerOperations);
+    return (request, url, context) => {
+      const path = url.pathname;
+      const machine = runner(request, path, context);
+      if (machine) return machine;
+      if (request.method === 'POST' && path === '/webhooks/gitea')
+        return withCore((core) => core.handleWebhook(request), context);
+      const read = dashboardRead(request, url);
+      if (read) return read;
+      if (
+        path.startsWith('/api/') ||
+        path.startsWith('/auth/') ||
+        path.startsWith('/runner-') ||
+        path.startsWith('/webhooks/')
+      )
+        return Effect.succeed(emptyNoStore(404));
+      return Effect.succeed(null);
+    };
+  };
+  const edge = scmPlatform(env) === 'gitea' ? giteaEdge() : githubEdge();
   const handle = (request: Request, context?: RequestContext) =>
-    Effect.runPromise(select(request, context));
+    Effect.runPromise(Effect.suspend(() => edge(request, new URL(request.url), context)));
 
   return {
     handle,

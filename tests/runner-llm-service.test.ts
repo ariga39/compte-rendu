@@ -988,7 +988,7 @@ describe('Runner transport diagnostics', () => {
         expect.objectContaining({
           phase: 'runner',
           outcome: 'command',
-          command: 'clone',
+          command: 'init',
           exitCode: 1,
           processError: true,
           errorCode: 'ENOENT',

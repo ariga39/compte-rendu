@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Option, Schema } from 'effect';
 import {
-  GitHubSha,
+  CommitSha,
   MAX_RUNNER_CALLBACK_BYTES,
   RunnerTerminalCallback,
   StructuredReviewResult,
@@ -18,8 +18,8 @@ export const CleanupRecoveryRequest = Schema.Struct({
   jobId: Schema.NonEmptyString,
   runId: Schema.NonEmptyString,
   attempt: Schema.Int,
-  baseSha: GitHubSha,
-  headSha: GitHubSha,
+  baseSha: CommitSha,
+  headSha: CommitSha,
 });
 export type CleanupRecoveryRequest = typeof CleanupRecoveryRequest.Type;
 
@@ -28,8 +28,8 @@ const RunnerManifest = Schema.Struct({
   runId: Schema.NonEmptyString,
   attempt: Schema.Int,
   evidenceId: Schema.NonEmptyString,
-  baseSha: GitHubSha,
-  headSha: GitHubSha,
+  baseSha: CommitSha,
+  headSha: CommitSha,
   terminal: Schema.Struct({
     status: Schema.Literals(['succeeded', 'failed', 'aborted']),
   }),

@@ -1,5 +1,5 @@
 import { Schema } from 'effect';
-import { GitHubRequestError, parseRetryAfterMs } from './github-http';
+import { GitHubRequestError, parseRetryAfterMs } from './http';
 
 const InstallationTokenResponse = Schema.Struct({
   token: Schema.NonEmptyString,

@@ -1,38 +1,15 @@
-import type { ReadTokenClient } from './read-token-client.js';
-import type { JobSandbox } from './sandbox-runtime.js';
+import type { LeaseHost, ReadTokenClient, ReadTokenLease } from '@compte-rendu/scm/runner';
 
 const READ_TOKEN_REFRESH_LEAD_MS = 5 * 60 * 1000;
 export const CREDENTIAL_EXPIRY_SAFETY_MARGIN_MS = 60 * 1000;
 
-export interface ReadTokenLeaseHost {
-  /** Records the latest token on the job input after a successful refresh. */
-  updateToken(token: string, expiresAt: number): void;
-  /** Tightens the job deadline to the refreshed credential's safe expiry. */
-  applyFallback(fallbackAt: number): void;
-  /** Stops the active execution when the limiting credential expires. */
-  reachCredentialDeadline(): void;
-}
-
-export interface ReadTokenLeaseOptions {
+export interface ReadTokenLeaseOptions extends LeaseHost {
   readonly identity: { readonly runId: string; readonly jobId: string; readonly attempt: number };
   readonly initialToken: string;
   readonly initialExpiresAt?: number | undefined;
-  readonly claimDeadlineAt: number;
+
   readonly enabled: boolean;
   readonly client?: ReadTokenClient | undefined;
-  readonly sandbox: () => JobSandbox | undefined;
-  readonly host: ReadTokenLeaseHost;
-}
-
-export interface ReadTokenLease {
-  readonly token: string;
-  readonly expiresAt: number | undefined;
-  readonly secrets: readonly string[];
-  readonly failed: boolean;
-  start(): void;
-  ensureFresh(): Promise<void>;
-  stop(): void;
-  clearSecrets(): void;
 }
 
 export const createReadTokenLease = (options: ReadTokenLeaseOptions): ReadTokenLease => {
@@ -128,12 +105,12 @@ export const createReadTokenLease = (options: ReadTokenLeaseOptions): ReadTokenL
         if (!secrets.includes(refreshed.token)) secrets = [...secrets, refreshed.token];
         const sandbox = options.sandbox();
         if (sandbox !== undefined) {
-          if (sandbox.updateGithubReadToken === undefined) {
+          if (sandbox.updateScmReadToken === undefined) {
             applyFallback(currentExpiresAt - CREDENTIAL_EXPIRY_SAFETY_MARGIN_MS);
             return;
           }
           try {
-            await sandbox.updateGithubReadToken(refreshed.token);
+            await sandbox.updateScmReadToken(refreshed.token);
           } catch {
             if (!stopped) applyFallback(currentExpiresAt - CREDENTIAL_EXPIRY_SAFETY_MARGIN_MS);
             return;
@@ -142,7 +119,6 @@ export const createReadTokenLease = (options: ReadTokenLeaseOptions): ReadTokenL
         if (stopped) return;
         token = refreshed.token;
         expiresAt = refreshed.expiresAt;
-        options.host.updateToken(refreshed.token, refreshed.expiresAt);
       } catch {
         if (!stopped) applyFallback(currentExpiresAt - CREDENTIAL_EXPIRY_SAFETY_MARGIN_MS);
       } finally {

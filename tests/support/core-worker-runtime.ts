@@ -5,7 +5,7 @@ import {
   type CoreRuntimeShape,
 } from '../../apps/core/src/core-runtime';
 import type { CoreWorkerDependencies, CoreWorkerEnv } from '../../apps/core/src/core-worker';
-import type { RefreshSummary } from '../../apps/core/src/dashboard';
+import type { RefreshSummary } from '@compte-rendu/scm';
 
 export type {
   CoreEnv,

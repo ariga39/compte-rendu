@@ -8,7 +8,7 @@ import type {
   ReviewCancellationState,
   ReviewCancellationWorkItem,
 } from './cancellation-store';
-import type { GitHubAdapter } from './github-adapter-contract';
+import type { RunStatusReporter } from '@compte-rendu/scm';
 import type { ReviewLifecycleStore } from './review-lifecycle-store';
 import type { RunnerJobSubmitter } from './runner-job-client';
 
@@ -16,7 +16,7 @@ type JobControlStore = ReviewLifecycleStore & CancellationStore;
 
 export function createJobControl(
   state: JobControlStore,
-  github: GitHubAdapter,
+  status: RunStatusReporter,
   runner?: RunnerJobSubmitter,
   log?: OperationalLog,
 ) {
@@ -80,21 +80,11 @@ export function createJobControl(
     if (destroyed) await state.confirmRunnerDestroyed({ ...identity, occurredAt });
   }
 
-  async function endCheckNow(cancellation: ReviewCancellationState) {
-    if (cancellation.checkRunId === null || github.updateCheckRun === undefined) return;
+  async function reportCancellation(cancellation: ReviewCancellationState) {
     try {
       const outcome = await state.getRunOutcome(cancellation.runId);
       if (outcome?.status !== 'cancelled') return;
-      await github.updateCheckRun({
-        runId: cancellation.runId,
-        checkRunId: cancellation.checkRunId,
-        installationId: outcome.installationId,
-        repositoryId: outcome.repositoryId,
-        pullRequestNumber: outcome.pullRequestNumber,
-        headSha: outcome.headSha,
-        status: 'cancelled',
-        cancellationReason: 'manual',
-      });
+      await status.report(cancellation.runId, outcome);
     } catch {
       await recordDeliveryFailure(cancellation.runId, 'check-cancel');
     }
@@ -110,7 +100,7 @@ export function createJobControl(
       if (result.kind === 'not_found') return response(404);
       if (result.kind === 'conflict') return response(409);
       if (result.kind === 'cancelled') {
-        await endCheckNow(result.cancellation);
+        await reportCancellation(result.cancellation);
       }
       const { runnerJobId, cleanup } = result.cancellation;
       const pending = runnerJobId !== null && cleanup !== 'destroyed';

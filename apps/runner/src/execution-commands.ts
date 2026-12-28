@@ -11,7 +11,7 @@ import {
   MAX_DIAGNOSTIC_STDERR_BYTES,
   boundedDiagnostic,
   jobCredentialValues,
-  readTokenSecretValues,
+  repositoryRedactions,
   remainingExecutionMs,
   trackProcessCredentialValues,
   type ExecutionJob,
@@ -86,7 +86,7 @@ export const createCommandRunner = ({
         ...processOptions,
         captureStderr: processOptions.captureStderr ?? diagnostic !== undefined,
         stderrRedactions:
-          diagnostic === undefined ? redactions : [...redactions, job.input.repositoryUrl],
+          diagnostic === undefined ? redactions : [...redactions, ...repositoryRedactions(job)],
         credentialValues,
         maxBytes:
           diagnostic === undefined
@@ -130,6 +130,16 @@ export const createCommandRunner = ({
       result = await executeProcess(command, args, {
         ...processOptions,
         captureStderr: processOptions.captureStderr ?? diagnostic !== undefined,
+        ...(diagnostic?.includeStderr
+          ? {
+              maxBytes: processOptions.maxBytes ?? MAX_DIAGNOSTIC_STDERR_BYTES,
+              stderrRedactions: [
+                ...jobCredentialValues(job),
+                ...repositoryRedactions(job),
+                ...(processOptions.stderrRedactions ?? []),
+              ],
+            }
+          : {}),
         timeoutMs: Math.max(
           1,
           Math.min(processOptions.timeoutMs ?? ARCHIVE_COMMAND_TIMEOUT_MS, remaining),
@@ -138,7 +148,10 @@ export const createCommandRunner = ({
     } catch (error) {
       result = processFailure(error);
     }
-    if (diagnostic !== undefined) await recordCommand(job, diagnostic, result);
+    if (diagnostic !== undefined) {
+      const failed = result.exitCode !== 0 || result.timedOut || result.streamError === true;
+      await recordCommand(job, diagnostic, failed ? result : { ...result, stderr: '' });
+    }
     return result;
   };
 
@@ -152,9 +165,8 @@ export const createCommandRunner = ({
           captureStdout: processOptions.captureStdout ?? false,
           captureStderr: true,
           stderrRedactions: [
-            ...readTokenSecretValues(job),
-            job.grantToken,
-            job.input.repositoryUrl,
+            ...jobCredentialValues(job),
+            ...repositoryRedactions(job),
             ...(processOptions.stderrRedactions ?? []),
           ].filter((value): value is string => value !== undefined && value.length > 0),
           maxBytes: processOptions.maxBytes ?? MAX_DIAGNOSTIC_STDERR_BYTES,

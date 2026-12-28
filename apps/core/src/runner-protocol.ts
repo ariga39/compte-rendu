@@ -16,25 +16,24 @@ import {
   type PublicTaskFailure,
   type ReviewResetOperation,
 } from '@compte-rendu/contracts';
-import { currentIso, recordOperationalLog } from './core-observability';
-import type { GitHubAdapter } from './github-adapter-contract';
+import {
+  currentIso,
+  recordOperationalLog,
+  reportExpiredClaims,
+  reportTerminalStatus,
+  type CoreScmAdapter,
+  type ReviewDisposition,
+  type ReviewOutcome,
+} from '@compte-rendu/scm';
 import type { CoreWorkerEnv } from './core-worker';
 import type { D1ReviewStateStore } from './review-state-store';
-import type { ReviewDisposition } from './review-records';
-import type { ReviewOutcome } from './review-records';
-import { formatReviewFailureComment } from './review-publication-format';
-import {
-  claimHeadStatus,
-  publishExpiredClaimChecks,
-  publishTerminalCheck,
-  resetPreviousReviewVerdicts,
-  ReviewResetFailed,
-} from './review-publication';
+import { notifySuperseded } from './review-publication';
 import { storePublicationRecord } from './publication-record';
 import {
   readDesiredRunnerConcurrency,
   type DesiredRunnerConcurrencyState,
 } from './review-configuration';
+
 const MAX_PROGRESS_BYTES = 16 * 1024;
 const MAX_READ_TOKEN_REQUEST_BYTES = 16 * 1024;
 const READ_TOKEN_RENEWAL_MARGIN_MS = 60 * 1000;
@@ -55,18 +54,8 @@ const bestEffort = <A>(run: () => Promise<A>, fallback: A) =>
 export interface RunnerProtocolDependencies {
   readonly env: CoreWorkerEnv;
   readonly stateStore: D1ReviewStateStore;
-  readonly github: GitHubAdapter;
   readonly log?: OperationalLog;
-  readonly tokenProvider: {
-    getReadInstallationToken(
-      installationId: number,
-      repositoryId: number,
-    ): Promise<{ readonly token: string; readonly expiresAt: string }>;
-  };
-  readonly getReadInstallationToken?: (input: {
-    installationId: number;
-    repositoryId: number;
-  }) => Promise<{ readonly token: string; readonly expiresAt: string }>;
+  readonly scm: CoreScmAdapter;
   readonly completeReview: (input: {
     runId: string;
     output: unknown;
@@ -79,8 +68,8 @@ export interface RunnerProtocolDependencies {
 }
 
 export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) => {
-  const { env, stateStore, github, log, tokenProvider, completeReview, validateProgressSnapshot } =
-    dependencies;
+  const { env, stateStore, log, scm, completeReview, validateProgressSnapshot } = dependencies;
+  const { publication: publisher } = scm;
 
   const markRunFailed = (
     outcome: ReviewOutcome,
@@ -138,37 +127,16 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
       const failureTransitioned = failed && notificationClaimed && outcome.status === 'scheduled';
       const supersessionRetained =
         superseded && outcome.status === 'superseded' && outcome.resultReceivedAt === undefined;
-      if (
-        (failureTransitioned || supersessionRetained) &&
-        winner.trigger === 'manual' &&
-        winner.commentId !== undefined &&
-        github.addReaction !== undefined
-      ) {
+      if (supersessionRetained) yield* notifySuperseded(publisher, winner);
+      if (failed) yield* reportTerminalStatus(scm.status, stateStore, runId);
+      if (notificationClaimed && failed && publisher.notifyFailure) {
         yield* Effect.tryPromise({
           try: () =>
-            github.addReaction!({
-              repositoryId: winner.repositoryId,
-              installationId: winner.installationId,
-              commentId: winner.commentId!,
-              content: supersessionRetained ? 'confused' : '-1',
-            }),
-          catch: () => undefined,
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-      }
-      if (failed && winner.checkRunId !== undefined && github.updateCheckRun !== undefined) {
-        yield* Effect.tryPromise({
-          try: () => publishTerminalCheck({ github, stateStore, runId }),
-          catch: () => undefined,
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-      }
-      if (notificationClaimed && failed && github.createIssueComment !== undefined) {
-        yield* Effect.tryPromise({
-          try: () =>
-            github.createIssueComment!({
-              repositoryId: winner.repositoryId,
-              pullRequestNumber: winner.pullRequestNumber,
-              installationId: winner.installationId,
-              body: formatReviewFailureComment(runId),
+            publisher.notifyFailure!({
+              outcome: winner,
+              runId,
+              claimed: notificationClaimed,
+              notifyRequester: failureTransitioned,
             }),
           catch: (error) => error,
         }).pipe(
@@ -266,17 +234,7 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
         );
       }
       if (outcome.status === 'completed') {
-        if (outcome.checkRunId !== undefined && github.updateCheckRun !== undefined) {
-          yield* bestEffort(
-            () =>
-              publishTerminalCheck({
-                github,
-                stateStore,
-                runId: callback.runId,
-              }),
-            undefined,
-          );
-        }
+        yield* reportTerminalStatus(scm.status, stateStore, callback.runId);
         return new Response(null, { status: 202 });
       }
       const markCallbackFailed = () =>
@@ -336,33 +294,8 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           if (outcome.resultReceivedAt !== undefined) {
             return new Response(null, { status: 202 });
           }
-          if (
-            outcome.trigger === 'manual' &&
-            outcome.commentId !== undefined &&
-            github.addReaction !== undefined
-          ) {
-            yield* bestEffort(
-              () =>
-                github.addReaction!({
-                  repositoryId: outcome.repositoryId,
-                  installationId: outcome.installationId,
-                  commentId: outcome.commentId!,
-                  content: 'confused',
-                }),
-              undefined,
-            );
-          }
-          if (outcome.checkRunId !== undefined && github.updateCheckRun !== undefined) {
-            yield* bestEffort(
-              () =>
-                publishTerminalCheck({
-                  github,
-                  stateStore,
-                  runId: callback.runId,
-                }),
-              undefined,
-            );
-          }
+          yield* notifySuperseded(publisher, outcome);
+          yield* reportTerminalStatus(scm.status, stateStore, callback.runId);
           return new Response(null, { status: 202 });
         }
         if (outcome.status === 'failed') {
@@ -392,22 +325,8 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           return new Response(null, { status: 503 });
         }
         if (finalOutcome.status === 'cancelled') return new Response(null, { status: 202 });
-        if (
-          disposition === 'completed' &&
-          finalOutcome.status === 'completed' &&
-          finalOutcome.checkRunId !== undefined &&
-          github.updateCheckRun !== undefined
-        ) {
-          yield* bestEffort(
-            () =>
-              publishTerminalCheck({
-                github,
-                stateStore,
-                runId: callback.runId,
-              }),
-            undefined,
-          );
-        }
+        if (disposition === 'completed' && finalOutcome.status === 'completed')
+          yield* reportTerminalStatus(scm.status, stateStore, callback.runId);
         return new Response(null, { status: finalOutcome.status === 'failed' ? 503 : 202 });
       }
 
@@ -534,6 +453,8 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
 
   const handleRunnerReadToken = (request: Request) =>
     Effect.gen(function* () {
+      const mint = scm.renewRunnerReadToken;
+      if (!mint) return new Response(null, { status: 404 });
       const body = yield* port(() =>
         readBoundedRequestBytes(request, MAX_READ_TOKEN_REQUEST_BYTES),
       );
@@ -559,10 +480,6 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
         return new Response(null, { status: 409 });
       }
 
-      const mint =
-        dependencies.getReadInstallationToken ??
-        ((input: { installationId: number; repositoryId: number }) =>
-          tokenProvider.getReadInstallationToken(input.installationId, input.repositoryId));
       const grant = yield* port(() =>
         mint({
           installationId: initial.outcome.installationId,
@@ -571,7 +488,7 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
       );
       const expiresAtMillis = epochMilliseconds(grant.expiresAt);
       if (expiresAtMillis === undefined) {
-        return yield* Effect.fail(new Error('GitHub read token expiry is invalid'));
+        return yield* Effect.fail(new Error('read token expiry is invalid'));
       }
 
       const current = yield* liveReadTokenClaim(renewal);
@@ -650,7 +567,7 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           requestId,
           attempt: 1,
           occurredAt,
-          onExpiredClaims: (claims) => publishExpiredClaimChecks(github, stateStore, claims),
+          onExpiredClaims: reportExpiredClaims(scm.status, stateStore),
         }),
       );
       if (claim.kind === 'empty') return noContent();
@@ -700,17 +617,7 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           const superseded = yield* port(() => stateStore.getRunOutcome(claim.runId));
           if (superseded?.status !== 'superseded' || superseded.runnerJobId !== undefined)
             return yield* Effect.fail(new Error('Supersession failed'));
-          if (superseded.checkRunId !== undefined && github.updateCheckRun !== undefined) {
-            yield* bestEffort(
-              () =>
-                publishTerminalCheck({
-                  github,
-                  stateStore,
-                  runId: claim.runId,
-                }),
-              undefined,
-            );
-          }
+          yield* reportTerminalStatus(scm.status, stateStore, claim.runId);
           return noContent();
         });
 
@@ -719,67 +626,21 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
         | { readonly operation?: ReviewResetOperation; readonly status?: number }
         | undefined;
       const prepare = Effect.gen(function* () {
-        // A prepared replay is an idempotent resend of the same handoff, so it
-        // keeps the original decision instead of re-running freshness.
-        if (!claim.replay) {
-          const head = yield* claimHeadStatus(github, claim.job);
-          if (head === 'stale') return yield* supersedeStaleClaim();
-          if (head === 'unavailable') {
-            // A failed head lookup is a claim-confirmation failure, not a
-            // review-reset failure; keep the existing generic preparation path.
-            preparationFailure = { phase: 'scheduling', reason: 'unknown' };
-            return yield* Effect.fail(new Error('Current PR head unavailable'));
-          }
+        const prepared = yield* scm.prepareRunnerClaim(claim);
+        if (prepared.kind === 'stale') return yield* supersedeStaleClaim();
+        if (prepared.kind === 'unavailable') {
+          preparationFailure = { phase: 'scheduling', reason: 'unknown' };
+          return yield* Effect.fail(new Error('Claim preparation unavailable'));
         }
-        const reset = claim.replay
-          ? { kind: 'reset' as const }
-          : yield* resetPreviousReviewVerdicts(github, stateStore, claim.runId, claim.job).pipe(
-              Effect.match({
-                onFailure: (error) => ({ kind: 'failed' as const, error }),
-                onSuccess: (result) => result ?? { kind: 'reset' as const },
-              }),
-            );
-        if (reset.kind === 'failed') {
+        if (prepared.kind === 'resetFailed') {
           preparationFailure = { phase: 'scheduling', reason: 'review_reset_failed' };
-          if (reset.error instanceof ReviewResetFailed)
-            resetDiagnostics = {
-              ...(reset.error.operation === undefined ? {} : { operation: reset.error.operation }),
-              ...(reset.error.status === undefined ? {} : { status: reset.error.status }),
-            };
-          return yield* Effect.fail(new Error('Previous review reset failed'));
+          resetDiagnostics = prepared.error;
+          return yield* Effect.fail(prepared.error);
         }
-        if (reset.kind === 'stale') return yield* supersedeStaleClaim();
-        if (github.getRepositoryUrl === undefined)
-          return yield* Effect.fail(new Error('Repository lookup unavailable'));
-        const rawRepositoryUrl = yield* port(() =>
-          github.getRepositoryUrl!({
-            repositoryId: claim.job.repositoryId,
-            installationId: claim.job.installationId,
-          }),
-        );
-        const repositoryUrl = yield* port(() =>
-          Schema.decodeUnknownPromise(Schema.NonEmptyString)(rawRepositoryUrl),
-        );
-        const repositoryName = new URL(repositoryUrl).pathname
-          .replace(/^\//, '')
-          .replace(/\.git$/, '');
-        if (!/^[^/]+\/[^/]+$/.test(repositoryName))
-          return yield* Effect.fail(new Error('Repository identity is invalid'));
-        const readGrant = yield* port(() =>
-          (
-            dependencies.getReadInstallationToken ??
-            ((input: { installationId: number; repositoryId: number }) =>
-              tokenProvider.getReadInstallationToken(input.installationId, input.repositoryId))
-          )({
-            installationId: claim.job.installationId,
-            repositoryId: claim.job.repositoryId,
-          }),
-        );
         const claimedAtMillis = epochMilliseconds(claimedAt);
-        const readTokenExpiresAt = epochMilliseconds(readGrant.expiresAt);
-        if (claimedAtMillis === undefined || readTokenExpiresAt === undefined) {
+        if (claimedAtMillis === undefined || prepared.kind === 'invalidConfiguration') {
           preparationFailure = { phase: 'scheduling', reason: 'configuration' };
-          return yield* Effect.fail(new Error('Claim or GitHub read token timestamp is invalid'));
+          return yield* Effect.fail(new Error('Claim configuration is invalid'));
         }
         // Architect advice is a best-effort supplement to the primary review: a
         // failed read must not turn an otherwise valid claim into a failed run.
@@ -799,16 +660,13 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           priorNonApproveRounds: architectContext.priorNonApproveRounds,
           architectRoundThreshold: architectContext.architectRoundThreshold,
           claimDeadlineAt: claimedAtMillis + REVIEW_ATTEMPT_BUDGET_MS,
-          repositoryReadTokenExpiresAt: readTokenExpiresAt,
+          ...prepared.repository,
           id: claim.jobId,
           runId: claim.runId,
           attempt: claim.attempt,
-          repositoryUrl,
-          repositoryName,
           pullRequestNumber: claim.job.pullRequestNumber,
           baseSha: claim.job.baseSha,
           headSha: claim.job.headSha,
-          repositoryReadToken: readGrant.token,
         };
         yield* port(() => Schema.decodeUnknownPromise(RunnerJobInput)(input));
         const current = yield* port(() => stateStore.getRunOutcome(claim.runId));
@@ -829,45 +687,13 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
         if (current.runnerJobId !== claim.jobId || current.runnerAttempt !== claim.attempt) {
           return noContent();
         }
-        const wroteInProgress =
-          !claim.replay && current.checkRunId !== undefined && github.updateCheckRun !== undefined;
-        if (wroteInProgress) {
-          yield* bestEffort(
-            () =>
-              github.updateCheckRun!({
-                runId: claim.runId,
-                repositoryId: current.repositoryId,
-                pullRequestNumber: current.pullRequestNumber,
-                headSha: current.headSha,
-                installationId: current.installationId,
-                checkRunId: current.checkRunId!,
-                status: 'in_progress',
-              }),
-            undefined,
-          );
-        }
-        // A cancellation can win while the in_progress Check write is in flight.
-        // Re-read before handing the job to Runner so the claim is released and
-        // one direct best-effort write can replace the stale in-progress state.
+        const attempted =
+          !claim.replay && (yield* bestEffort(() => scm.status.report(claim.runId, current), true));
+        // Cancellation may win while the pending write is in flight. Repair
+        // the status before releasing the undelivered claim.
         const latest = yield* bestEffort(() => stateStore.getRunOutcome(claim.runId), current);
         if (latest?.status === 'cancelled') {
-          const checkRunId = latest.checkRunId ?? current.checkRunId;
-          if (wroteInProgress && checkRunId !== undefined) {
-            yield* bestEffort(
-              () =>
-                github.updateCheckRun!({
-                  runId: claim.runId,
-                  repositoryId: latest.repositoryId,
-                  pullRequestNumber: latest.pullRequestNumber,
-                  headSha: latest.headSha,
-                  installationId: latest.installationId,
-                  checkRunId,
-                  status: 'cancelled',
-                  cancellationReason: 'manual',
-                }),
-              undefined,
-            );
-          }
+          if (attempted) yield* bestEffort(() => scm.status.report(claim.runId, latest), false);
           return yield* releaseUndeliveredCancellation();
         }
         if (

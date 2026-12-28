@@ -2,6 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import { SandboxRuntimeKind, type RunnerProcessErrorCode } from '@compte-rendu/contracts';
 import { createMicrosandboxSandboxBackend } from './sandbox-runtime-microsandbox.js';
 import { createSbxSandboxBackend } from './sandbox-runtime-sbx.js';
+import type { SandboxScmConfig } from '@compte-rendu/scm/runner';
 
 export { SandboxRuntimeKind };
 
@@ -77,7 +78,7 @@ export interface SandboxExecPort {
  * images, secret placeholders, network rules and cleanup bookkeeping stay
  * inside each backend; the Runner only supplies job facts.
  */
-export interface SandboxJobSpec {
+export interface SandboxJobSpec extends SandboxScmConfig {
   /** Immutable Runner Job id/attempt identity used to derive unique resource names. */
   readonly id: string;
   readonly name: string;
@@ -104,9 +105,6 @@ export interface SandboxJobSpec {
    * command line, configuration and evidence.
    */
   readonly modelTokenFile: string;
-  readonly githubResource: string;
-  /** Per-job GitHub read token; backends pass it via child env, never argv. */
-  readonly githubReadToken: string;
 }
 
 /** Backend-private proof needed to confirm an already recorded cleanup. */
@@ -149,11 +147,11 @@ export interface JobSandbox {
     options?: RunnerProcessOptions,
   ): Promise<RunnerProcessResult>;
   /**
-   * Replaces the active GitHub read credential at the same sandbox-scoped
+   * Replaces the active SCM read credential at the same sandbox-scoped
    * destination. Backends without an atomically updateable destination omit
    * this, and the Runner keeps the initial credential's hard expiry cap.
    */
-  updateGithubReadToken?(token: string): Promise<void>;
+  updateScmReadToken?(token: string): Promise<void>;
   /** Removes every owned resource and confirms the sandbox identity is gone; rejects otherwise. */
   destroy(exec: SandboxExecPort): Promise<void>;
 }

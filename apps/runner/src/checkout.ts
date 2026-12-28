@@ -1,14 +1,19 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { CheckoutSource } from '@compte-rendu/scm/runner';
+import { hostEnvironment } from './scm-environment.js';
 import type { CommandRunner } from './execution-commands.js';
 import type { ExecutionJob } from './execution-job.js';
 
 const askpassScript =
-  '#!/bin/sh\ncase "$1" in *[Uu]sername*) printf %s x-access-token ;; *) printf %s "$CHECKOUT_TOKEN" ;; esac\n';
+  '#!/bin/sh\ncase "$1" in *[Uu]sername*) printf %s "$CHECKOUT_USERNAME" ;; *) printf %s "$CHECKOUT_TOKEN" ;; esac\n';
 
 /**
- * Clones the immutable base/head revisions into a fresh host directory and
+ * Fetches the immutable base/head revisions into a fresh host directory and
  * verifies the merge base. Returns `undefined` when the checkout cannot prove
  * the exact admitted revisions; the caller fails the job as a checkout
  * failure.
@@ -16,6 +21,8 @@ const askpassScript =
 export const prepareCheckout = async (
   job: ExecutionJob,
   { runTracked }: Pick<CommandRunner, 'runTracked'>,
+  instanceRoot: string,
+  source: CheckoutSource,
 ): Promise<string | undefined> => {
   const root = await mkdtemp(join(tmpdir(), 'compte-rendu-review-'));
   job.checkoutRoot = root;
@@ -23,57 +30,88 @@ export const prepareCheckout = async (
   const askpassPath = join(root, 'askpass');
   await writeFile(askpassPath, askpassScript, { mode: 0o700 });
   const env = {
-    ...process.env,
-    CHECKOUT_TOKEN: job.input.repositoryReadToken,
-    GIT_ASKPASS: askpassPath,
+    ...hostEnvironment(),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_LFS_SKIP_SMUDGE: '1',
     GIT_TERMINAL_PROMPT: '0',
   };
-  const clone = await runTracked(
-    job,
-    'git',
-    [
-      '-c',
-      'core.hooksPath=/dev/null',
-      '-c',
-      'submodule.recurse=false',
-      '-c',
-      'filter.lfs.smudge=:',
-      'clone',
-      '--quiet',
-      '--no-checkout',
-      '--no-recurse-submodules',
-      job.input.repositoryUrl,
-      checkoutPath,
-    ],
-    { env },
-    { stage: 'checkout', command: 'clone' },
-  );
-  if (clone.exitCode !== 0 || clone.timedOut) return undefined;
-  const fetch = await runTracked(
-    job,
-    'git',
-    [
-      '-C',
-      checkoutPath,
-      '-c',
-      'core.hooksPath=/dev/null',
-      '-c',
-      'submodule.recurse=false',
+  const remoteEnv = {
+    ...env,
+    CHECKOUT_USERNAME: source.username,
+    CHECKOUT_TOKEN: source.token,
+    GIT_ASKPASS: askpassPath,
+  };
+  const git = async (command: string, args: string[], environment: NodeJS.ProcessEnv = env) => {
+    const result = await runTracked(
+      job,
+      'git',
+      !source.followRedirects ? ['-c', 'http.followRedirects=false', ...args] : args,
+      { env: environment },
+      { stage: 'checkout', command },
+    );
+    return result.exitCode === 0 && !result.timedOut;
+  };
+  const { repositoryUrl } = source;
+  const { baseSha, headSha, pullRequestNumber } = job.input;
+  if (!(await git('init', ['init', '--quiet', '--template=', checkoutPath]))) return undefined;
+  const cacheRoot = join(instanceRoot, '.git-cache');
+  const cache = join(cacheRoot, createHash('sha256').update(repositoryUrl).digest('hex'));
+  if (!existsSync(cache)) {
+    await mkdir(cacheRoot, { recursive: true, mode: 0o700 });
+    // Detached workers can race the first checkout. Publish only a complete repository.
+    const staging = await mkdtemp(join(cacheRoot, 'init-'));
+    try {
+      if (!(await git('init-cache', ['init', '--bare', '--quiet', '--template=', staging])))
+        return undefined;
+      try {
+        await rename(staging, cache);
+      } catch (error) {
+        if (!['ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? ''))
+          throw error;
+      }
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+  }
+  const fetch = (directory: string, source: string, refs: string) => [
+    '-C',
+    directory,
+    '-c',
+    'core.logAllRefUpdates=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'submodule.recurse=false',
+    'fetch',
+    '--quiet',
+    '--no-tags',
+    '--no-recurse-submodules',
+    '--no-write-fetch-head',
+    source,
+    `+${baseSha}:${refs}/review-base`,
+    `+${headSha}:${refs}/review-head`,
+  ];
+  // A SHA-only fetch can skip the transport entirely on a warm cache.
+  if (!(await git('verify-access', ['ls-remote', '--exit-code', repositoryUrl, 'HEAD'], remoteEnv)))
+    return undefined;
+  if (
+    !(await git(
       'fetch',
-      '--quiet',
-      '--no-tags',
-      '--no-recurse-submodules',
-      'origin',
-      `+${job.input.baseSha}:refs/remotes/origin/review-base`,
-      `+${job.input.headSha}:refs/remotes/origin/review-head`,
-    ],
-    { env },
-    { stage: 'checkout', command: 'fetch' },
-  );
-  if (fetch.exitCode !== 0 || fetch.timedOut) return undefined;
+      fetch(cache, repositoryUrl, `refs/reviews/${pullRequestNumber}`),
+      remoteEnv,
+    ))
+  )
+    return undefined;
+
+  // Transfer only reachable objects. Never mount the cache or share its object store.
+  if (
+    !(await git(
+      'materialize',
+      fetch(checkoutPath, pathToFileURL(cache).href, 'refs/remotes/origin'),
+    ))
+  )
+    return undefined;
   const checkout = await runTracked(
     job,
     'git',
@@ -131,14 +169,6 @@ export const prepareCheckout = async (
   if (mergeBase.exitCode !== 0 || mergeBase.timedOut || mergeBase.truncated) return undefined;
   const mergeBaseSha = mergeBase.stdout.trim();
   if (!/^[0-9a-f]{40}$/i.test(mergeBaseSha)) return undefined;
-  const removeRemote = await runTracked(
-    job,
-    'git',
-    ['-C', checkoutPath, 'remote', 'remove', 'origin'],
-    { env },
-    { stage: 'checkout', command: 'remove-remote' },
-  );
-  if (removeRemote.exitCode !== 0) return undefined;
   const removeAskpass = await runTracked(
     job,
     'git',

@@ -179,6 +179,21 @@ export const archiveEvidence = async (input: {
     complete = false;
   } else {
     const evidenceRoot = sandbox.metadata.evidenceRoot;
+    const copyEvidence = async (source: string, destination: string, command: string) => {
+      const copy = async () => {
+        const result = await sandbox.copyOut(source, destination, archivePort, {
+          stage: 'sandbox',
+          command,
+          includeStderr: true,
+        });
+        return result.exitCode === 0 && !result.timedOut && !result.streamError;
+      };
+      if (await copy()) return true;
+      // A failed cp can leave a partial tree. Never merge it into the retry.
+      // Both attempts share the original archive deadline through archivePort.
+      await rm(destination, { recursive: true, force: true });
+      return copy();
+    };
     const sessions = await sandbox.exec(
       ['opencode', 'session', 'list', '--standalone', '--format', 'json'],
       archivePort,
@@ -221,14 +236,16 @@ export const archiveEvidence = async (input: {
             archivePort,
             {},
           );
-          const copied = await sandbox.copyOut(sandboxExportPath, exportPath, archivePort);
+          const copied = await copyEvidence(
+            sandboxExportPath,
+            exportPath,
+            'archive-opencode-export',
+          );
           const exportReadable =
             exported.exitCode === 0 &&
             !exported.timedOut &&
             exported.streamError !== true &&
-            copied.exitCode === 0 &&
-            !copied.timedOut &&
-            copied.streamError !== true;
+            copied;
           return exportReadable && (await sessionExportMatches(exportPath, sessionId));
         };
         for (const sessionId of sessionIdsValue) {
@@ -317,12 +334,8 @@ export const archiveEvidence = async (input: {
     }
     for (const tree of ['data', 'state']) {
       const destination = join(evidencePath, `opencode-${tree}`);
-      const copied = await sandbox.copyOut(`${evidenceRoot}/${tree}`, destination, archivePort, {
-        stage: 'sandbox',
-        command: `archive-opencode-${tree}`,
-        includeStderr: true,
-      });
-      if (copied.exitCode !== 0 || copied.timedOut) complete = false;
+      if (!(await copyEvidence(`${evidenceRoot}/${tree}`, destination, `archive-opencode-${tree}`)))
+        complete = false;
     }
   }
   await secureEvidenceTree(evidencePath);

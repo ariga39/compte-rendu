@@ -5,7 +5,8 @@ import {
   type CoreWorkerDependencies,
   type CoreWorkerEnv,
 } from './core-worker-runtime';
-import { makeCoreRuntime, makeCoreRuntimeHost } from '../../apps/core/src/core-runtime';
+import { createCoreInfrastructure } from '../../apps/core/src/core-infrastructure';
+import { makeCoreRuntimeHost } from '../../apps/core/src/core-runtime';
 import type { ReviewPublicationStateStore } from '../../apps/core/src/index';
 import type { MetadataInvalidationEvent, ReviewEvent } from '../../packages/contracts/src';
 import type { SqliteD1Database } from './d1-database';
@@ -56,6 +57,20 @@ export const coreEnv = (database: SqliteD1Database, runnerFetch = runnerResponse
 
 type WaitUntil = { waitUntil(task: Promise<unknown>): void };
 
+const githubSink = (
+  env: CoreWorkerEnv,
+  dependencies: CoreWorkerDependencies,
+  context?: WaitUntil,
+) => {
+  const { scm } = createCoreInfrastructure(
+    env,
+    dependencies,
+    makeCoreRuntimeHost(context).deferCheckSetup,
+  );
+  if (!('sink' in scm)) throw new Error('Expected GitHub webhook sink');
+  return scm.sink;
+};
+
 /**
  * Runs the typed Core operation at the test edge, exactly as the application
  * does for a webhook. Tests that also exercise Worker HTTP methods keep using
@@ -66,16 +81,13 @@ export const scheduleReviewEvent = (
   dependencies: CoreWorkerDependencies,
   event: ReviewEvent,
   context?: WaitUntil,
-) =>
-  Effect.runPromise(
-    makeCoreRuntime(env, dependencies, makeCoreRuntimeHost(context)).submitReviewEvent(event),
-  );
+) => Effect.runPromise(githubSink(env, dependencies, context).submitReviewEvent(event));
 
 export const invalidateCoreMetadata = (
   env: CoreWorkerEnv,
   dependencies: CoreWorkerDependencies,
   event: MetadataInvalidationEvent,
-) => Effect.runPromise(makeCoreRuntime(env, dependencies).invalidateMetadata(event));
+) => Effect.runPromise(githubSink(env, dependencies).invalidateMetadata(event));
 
 /**
  * Test fixture that keeps the Worker HTTP surface while running review

@@ -28,21 +28,23 @@ flowchart LR
   L --> P[Cloudflare AI Gateway BYOK]
 ```
 
-| Component               | Owns                                                                                                           |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `apps/ingress`          | GitHub webhook verification, installation filtering and normalization, called inside the SvelteKit Worker      |
-| `apps/core`             | Authorization, durable queue, GitHub App access/publication, lifecycle, public projection and metadata refresh |
-| `apps/runner`           | Checkout, sandbox lifecycle, agent execution, evidence, grant revocation and terminal callback                 |
-| `apps/inference-worker` | Per-job grants, route authorization, cancellation and sanitized transport diagnostics                          |
-| AI Gateway BYOK         | Upstream models, URLs, credentials and protocol adaptation                                                     |
-| `apps/dashboard`        | Single Worker entry point, SSR SvelteKit/Carbon UI and self-hosted IBM Plex Mono                               |
-| `packages/contracts`    | Shared Effect schemas and transport types                                                                      |
+| Component               | Owns                                                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------------- |
+| `apps/ingress`          | Thin re-export of the GitHub webhook interface for tests                                                 |
+| `apps/core`             | Durable admission, D1 stores, Runner protocol, publication lifecycle and dashboard projection            |
+| `apps/runner`           | Checkout, sandbox lifecycle, agent execution, evidence, grant revocation and terminal callback           |
+| `apps/inference-worker` | Per-job grants, route authorization, cancellation and sanitized transport diagnostics                    |
+| AI Gateway BYOK         | Upstream models, URLs, credentials and protocol adaptation                                               |
+| `apps/dashboard`        | Single Worker entry point, SSR SvelteKit/Carbon UI and self-hosted IBM Plex Mono                         |
+| `packages/contracts`    | Shared Effect schemas and transport types                                                                |
+| `packages/scm`          | Shared Core and Runner SCM contracts, webhook helpers and publication formatting                         |
+| `packages/scm-github`   | GitHub webhooks, admission policy, App credentials, reviews, Checks, metadata refresh and Runner adapter |
+| `packages/scm-gitea`    | Gitea webhooks, admission policy, shared REST client, reviews, commit statuses and Runner adapter        |
 
-Core and ingress are internal modules of one public SvelteKit Worker; only the
-allowlisted HTTP endpoints are exposed. The application edge dispatches each
-machine or document request once: it authenticates Runner calls, calls typed Core
-reads and protocol handlers, and passes GitHub webhook payloads to the ingress
-module, which delivers typed events and metadata invalidations directly to Core.
+The public SvelteKit Worker exposes only the configured platform's allowlisted
+HTTP endpoints. The application edge authenticates Runner calls, invokes typed
+Core reads and protocol handlers, and routes webhooks to the selected SCM
+adapter for verification and normalization.
 SSR loaders reach the same in-process application through SvelteKit `event.fetch`.
 
 Runner is private. The inference hostname accepts job grants; relay control uses

@@ -1,19 +1,7 @@
 import type { D1DatabaseLike } from './review-store-support';
+import type { CheckRunStore } from '@compte-rendu/scm';
 
-export interface CheckRunStore {
-  claimCheckSetup(input: {
-    runId: string;
-    claimedAt: string;
-    staleBefore: string;
-  }): Promise<boolean>;
-  recordCheckRun(input: {
-    runId: string;
-    checkRunId: number;
-    setupClaim?: string;
-  }): Promise<boolean>;
-  markCheckSetupFailed(input: { runId: string; setupClaim?: string }): Promise<boolean>;
-}
-
+export type { CheckRunStore } from '@compte-rendu/scm';
 export const createCheckRunStore = (database: D1DatabaseLike): CheckRunStore => ({
   claimCheckSetup: async ({ runId, claimedAt, staleBefore }) => {
     const result = await database

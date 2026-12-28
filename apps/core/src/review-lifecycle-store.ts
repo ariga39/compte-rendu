@@ -17,7 +17,7 @@ import type {
   ReviewRunStatus,
   ReviewStoredStatus,
   RunnerCleanupStatus,
-} from './review-records';
+} from '@compte-rendu/scm';
 import {
   claimExpiryCutoff,
   samePullRequestBlockingClause,
@@ -365,7 +365,7 @@ export interface ReviewLifecycleStore {
     runId: string;
     jobId: string;
     attempt: number;
-    cleanup: import('./review-records').RunnerCleanupStatus;
+    cleanup: import('@compte-rendu/scm').RunnerCleanupStatus;
     executionStartedAt?: string;
     submissionCompletedAt?: string;
     cleanupCompletedAt?: string;
@@ -396,6 +396,7 @@ export interface ReviewLifecycleStore {
   }): Promise<boolean>;
   releaseRunPublicationClaim(input: { runId: string; occurredAt: string }): Promise<boolean>;
   getDeliveryOutcome(deliveryId: string): Promise<ReviewOutcome | undefined>;
+  isLatestRunAttempt(runId: string, outcome: ReviewOutcome): Promise<boolean>;
   getRunOutcome(runId: string): Promise<ReviewOutcome | undefined>;
 }
 
@@ -1000,7 +1001,7 @@ export const createReviewLifecycleStore = (
     runId: string;
     jobId: string;
     attempt: number;
-    cleanup: import('./review-records').RunnerCleanupStatus;
+    cleanup: import('@compte-rendu/scm').RunnerCleanupStatus;
     executionStartedAt?: string;
     submissionCompletedAt?: string;
     cleanupCompletedAt?: string;
@@ -1186,6 +1187,25 @@ export const createReviewLifecycleStore = (
   getDeliveryOutcome: async (deliveryId) => {
     const row = await database.prepare(deliverySelect).bind(deliveryId).first<DeliveryRow>();
     return row === null ? undefined : outcomeFromRow(row);
+  },
+
+  isLatestRunAttempt: async (runId, outcome) => {
+    const latest = await database
+      .prepare(`SELECT run_id, runner_attempt, status FROM review_runs
+      WHERE installation_id = ? AND repository_id = ? AND pull_request_number = ? AND head_sha = ?
+      ORDER BY rowid DESC LIMIT 1`)
+      .bind(
+        outcome.installationId,
+        outcome.repositoryId,
+        outcome.pullRequestNumber,
+        outcome.headSha,
+      )
+      .first<{ run_id: string; runner_attempt: number | null; status: string }>();
+    return (
+      latest?.run_id === runId &&
+      latest.runner_attempt === (outcome.runnerAttempt ?? null) &&
+      latest.status === outcome.status
+    );
   },
 
   getRunOutcome: async (runId) => {

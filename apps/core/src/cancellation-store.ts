@@ -1,4 +1,4 @@
-import type { ReviewRunStatus, RunnerCleanupStatus } from './review-records';
+import type { ReviewRunStatus, RunnerCleanupStatus } from '@compte-rendu/scm';
 import type { D1DatabaseLike } from './review-store-support';
 
 export interface ReviewCancellationState {
@@ -90,7 +90,7 @@ export interface CancellationStore {
     expectedLastAttempt: string | null;
   }): Promise<boolean>;
   confirmRunnerDestroyed(input: {
-    expectedStatus?: import('./review-records').ReviewOutcome['status'];
+    expectedStatus?: import('@compte-rendu/scm').ReviewOutcome['status'];
     runId: string;
     jobId: string;
     attempt: number;
