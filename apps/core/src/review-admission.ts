@@ -8,7 +8,6 @@ import { Effect, Schema } from 'effect';
 import type { CancellationStore } from './cancellation-store';
 import type { CheckRunStore } from './check-run-store';
 import { currentIso, recordOperationalLog } from './core-observability';
-import type { createGiteaAdapter } from './gitea';
 import type { GitHubAdapter } from './github-adapter-contract';
 import {
   completeReviewEffect,
@@ -70,7 +69,7 @@ const jobForEvent = (
   headRef: event.headRef,
 });
 
-interface AdmissionDependencies {
+export interface AdmissionDependencies {
   readonly github: GitHubAdapter;
   readonly stateStore: ReviewCompletionStateStore;
   readonly cancelRunnerJob?: CancelRunnerJob;
@@ -78,7 +77,7 @@ interface AdmissionDependencies {
   readonly deferCheckSetup?: ReviewCheckSetupDefer;
 }
 
-const claimAndSchedule = (
+export const claimAndSchedule = (
   dependencies: AdmissionDependencies,
   deliveryId: string,
   job: ReviewJob,
@@ -223,42 +222,6 @@ const claimAndSchedule = (
     });
     return { disposition: 'scheduled' as const, ...admission };
   });
-
-export const admitGiteaReview = Effect.fn('admitGiteaReview')(
-  function* (
-    dependencies: AdmissionDependencies,
-    gitea: ReturnType<typeof createGiteaAdapter>,
-    intent: { deliveryId: string; repositoryId: number; pullRequestNumber: number },
-  ) {
-    const { deliveryId, repositoryId, pullRequestNumber } = intent;
-    const facts = yield* Effect.tryPromise({
-      try: () => gitea.getPullRequest(repositoryId, pullRequestNumber),
-      catch: () => new SchedulingFailed({ message: 'Gitea pull request facts are uncertain' }),
-    });
-    if (
-      !facts ||
-      facts.state !== 'open' ||
-      facts.draft ||
-      facts.baseRepositoryId !== repositoryId ||
-      facts.headRepositoryId !== repositoryId
-    )
-      return 'ignored' as const;
-    const claim = yield* claimAndSchedule(dependencies, deliveryId, {
-      // D1 keys require an installation scope even on a single Gitea instance.
-      installationId: 1,
-      repositoryId,
-      pullRequestNumber,
-      trigger: 'automatic',
-      repositoryVisibility: facts.repositoryVisibility,
-      baseSha: facts.baseSha,
-      headSha: facts.headSha,
-      baseRef: facts.baseRef,
-      headRef: facts.headRef,
-    });
-    return claim.disposition === 'failed' ? ('failed' as const) : ('accepted' as const);
-  },
-  Effect.catchTag('SchedulingFailed', () => Effect.succeed('failed' as const)),
-);
 
 const recordDelivery = (stateStore: ReviewLifecycleStore, input: ReviewDeliveryRecord) => {
   return Effect.tryPromise({
