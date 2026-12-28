@@ -21,6 +21,8 @@ export function giteaReadConfig(): GiteaReadConfig | undefined {
   const url = URL.parse(base);
   if (!url || !/^https?:\/\/[^/]/.test(base) || url.username || url.password || /[?#]/.test(base))
     throw new Error('Invalid GITEA_BASE_URL');
+  if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+    throw new Error('GITEA_BASE_URL requires HTTPS outside loopback');
   return { baseUrl: url.href.replace(/\/+$/, ''), username, token };
 }
 
@@ -88,15 +90,15 @@ export async function snapshotGitea(
     for (let page = 1; page <= 100; page++) {
       const { data, headers } = await read(path + '?limit=50&page=' + page);
       const rows = decode(data);
+      if (rows.length === 0) return values;
       values.push(...rows);
       const link = headers.get('link');
       const totalCount = headers.get('x-total-count');
-      if (
-        rows.length < 50 ||
-        (link !== null && !link.includes('rel="next"')) ||
-        (totalCount !== null && values.length >= Number(totalCount))
-      )
-        return values;
+      if (link !== null) {
+        if (!link.includes('rel="next"')) return values;
+      } else if (totalCount !== null) {
+        if (values.length >= Number(totalCount)) return values;
+      } else if (rows.length < 50) return values;
     }
     throw new Error('Gitea context exceeded 100 pages');
   }

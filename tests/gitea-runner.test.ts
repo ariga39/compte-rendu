@@ -73,14 +73,14 @@ async function forge(micro = false) {
       const reviews = path === 'pulls/4/reviews';
       if (reviews) {
         if (page > 2) return res.writeHead(400).end();
-        res.setHeader('X-Total-Count', '100');
+        res.setHeader('X-Total-Count', '60');
       } else if (page === 1) res.setHeader('Link', '<next>; rel="next"');
       if (path === 'issues/4/comments' && page === 2)
         state.api = state.api === 'change' ? 'drift' : state.api;
       return res.end(
         JSON.stringify(
-          Array.from({ length: reviews || page === 1 ? 50 : 1 }, (_, i) => ({
-            id: (page - 1) * 50 + i + 1,
+          Array.from({ length: reviews || page === 1 ? 30 : 1 }, (_, i) => ({
+            id: (page - 1) * 30 + i + 1,
             sha: headSha,
             commit: { message: 'commit ' + page },
             user: { login: 'reader' },
@@ -224,16 +224,16 @@ it('checks private Git access even on a warm cache and refuses redirects', async
   expect(launches).toHaveLength(2);
 });
 
-it('stages both pages of reviews using X-Total-Count without Link and reads inline comments unpaginated', async () => {
+it('follows Link and X-Total-Count on capped pages and reads inline comments unpaginated', async () => {
   const { snapshots, review, observed } = await forge();
   await review();
   expect(observed.args.at(-1)).toMatch(/\/context:ro$/);
   expect(snapshots).toHaveLength(1);
   const snapshot = JSON.parse(snapshots[0]!);
   expect(snapshot.pullRequest.title).toBe('Proposal');
-  expect(snapshot.commits[50].commit.message).toBe('commit 2');
-  expect(snapshot.comments[50].body).toBe('issues/4/comments 2');
-  expect(snapshot.reviews).toHaveLength(100);
+  expect(snapshot.commits[30].commit.message).toBe('commit 2');
+  expect(snapshot.comments[30].body).toBe('issues/4/comments 2');
+  expect(snapshot.reviews).toHaveLength(60);
   expect(snapshot.reviews[50].comments).toHaveLength(50);
   expect(snapshot.reviews[50].comments[49].body).toBe('inline 50');
   expect(snapshots[0]).not.toContain(token);
@@ -298,12 +298,32 @@ it('fails Gitea execution without host credentials', async () => {
   });
 });
 
-it.each([undefined, 'file:///tmp/git', 'https://reader@host', 'https://host?next=', 'https:host'])(
-  'rejects incomplete or invalid Gitea origin %s',
-  (base) => {
-    vi.stubEnv('GITEA_BASE_URL', base);
-    vi.stubEnv('GITEA_READ_USERNAME', 'reader');
-    vi.stubEnv('GITEA_READ_TOKEN', token);
-    expect(() => createRunner()).toThrow(/Gitea|GITEA/);
-  },
-);
+it.each([
+  undefined,
+  'http://gitea.internal',
+  'file:///tmp/git',
+  'https://reader@host',
+  'https://host?next=',
+  'https:host',
+])('rejects incomplete or invalid Gitea origin %s', (base) => {
+  vi.stubEnv('GITEA_BASE_URL', base);
+  vi.stubEnv('GITEA_READ_USERNAME', 'reader');
+  vi.stubEnv('GITEA_READ_TOKEN', token);
+  expect(() => createRunner()).toThrow(/Gitea|GITEA/);
+});
+
+it.each([
+  'https://gitea.internal',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://[::1]:3000',
+])('accepts HTTPS or loopback Gitea origin %s', (base) => {
+  vi.stubEnv('GITEA_BASE_URL', base);
+  vi.stubEnv('GITEA_READ_USERNAME', 'reader');
+  vi.stubEnv('GITEA_READ_TOKEN', token);
+  expect(() =>
+    createRunner({
+      process: async () => ({ exitCode: 0, stdout: '', timedOut: false, truncated: false }),
+    }),
+  ).not.toThrow();
+});
