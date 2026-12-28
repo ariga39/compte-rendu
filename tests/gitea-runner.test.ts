@@ -54,17 +54,24 @@ async function forge(micro = false) {
         return res.writeHead(302, { Location: '/redirect/comments' }).end();
       if (state.api === 'malformed page') return res.end('[{}]');
       if (state.api === 'error') return res.writeHead(503).end();
+      if (path === 'pulls/4/reviews/51/comments') {
+        if (url.search) return res.writeHead(400).end();
+        return res.end(
+          JSON.stringify(
+            Array.from({ length: 50 }, (_, i) => ({
+              id: i + 1,
+              user: { login: 'reader' },
+              body: 'inline ' + (i + 1),
+              path: 'src/index.ts',
+            })),
+          ),
+        );
+      }
       const page = Number(url.searchParams.get('page'));
-      if (
-        ![
-          'pulls/4/commits',
-          'issues/4/comments',
-          'pulls/4/reviews',
-          'pulls/4/reviews/51/comments',
-        ].includes(path)
-      )
+      if (!['pulls/4/commits', 'issues/4/comments', 'pulls/4/reviews'].includes(path))
         return res.end('[]');
-      if (page === 1) res.setHeader('Link', '<next>; rel="next"');
+      if (path === 'pulls/4/reviews') res.setHeader('X-Total-Count', '51');
+      else if (page === 1) res.setHeader('Link', '<next>; rel="next"');
       if (path === 'issues/4/comments' && page === 2)
         state.api = state.api === 'change' ? 'drift' : state.api;
       return res.end(
@@ -76,7 +83,6 @@ async function forge(micro = false) {
             user: { login: 'reader' },
             body: path + ' ' + page,
             state: 'COMMENT',
-            path: 'src/index.ts',
           })),
         ),
       );
@@ -224,7 +230,9 @@ it('stages the complete paginated Gitea discussion separately from Git', async (
   expect(snapshot.pullRequest.title).toBe('Proposal');
   expect(snapshot.commits[50].commit.message).toBe('commit 2');
   expect(snapshot.comments[50].body).toBe('issues/4/comments 2');
-  expect(snapshot.reviews[50].comments[50].body).toBe('pulls/4/reviews/51/comments 2');
+  expect(snapshot.reviews).toHaveLength(51);
+  expect(snapshot.reviews[50].comments).toHaveLength(50);
+  expect(snapshot.reviews[50].comments[49].body).toBe('inline 50');
   expect(snapshots[0]).not.toContain(token);
 });
 

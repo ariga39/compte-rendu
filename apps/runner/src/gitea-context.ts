@@ -70,7 +70,7 @@ export async function snapshotGitea(
       await response.body?.cancel();
       throw new Error('Gitea context unavailable');
     }
-    return { data: await response.json(), link: response.headers.get('link') };
+    return { data: await response.json(), headers: response.headers };
   }
   async function current() {
     const pr = Schema.decodeUnknownSync(Pull)((await read(pull)).data);
@@ -85,12 +85,20 @@ export async function snapshotGitea(
   async function pages<A>(path: string, item: Schema.Codec<A>) {
     const decode = Schema.decodeUnknownSync(Schema.Array(item));
     const values: A[] = [];
-    for (let page = 1; ; page++) {
-      const { data, link } = await read(path + '?limit=50&page=' + page);
+    for (let page = 1; page <= 100; page++) {
+      const { data, headers } = await read(path + '?limit=50&page=' + page);
       const rows = decode(data);
       values.push(...rows);
-      if (rows.length < 50 || !link?.includes('rel="next"')) return values;
+      const link = headers.get('link');
+      const totalCount = headers.get('x-total-count');
+      if (
+        rows.length < 50 ||
+        (link !== null && !link.includes('rel="next"')) ||
+        (totalCount !== null && values.length >= Number(totalCount))
+      )
+        return values;
     }
+    throw new Error('Gitea context exceeded 100 pages');
   }
   const pullRequest = await current();
   const commits = await pages(pull + '/commits', Commit);
@@ -98,10 +106,8 @@ export async function snapshotGitea(
   const reviews = [];
   for (const review of await pages(pull + '/reviews', Review)) {
     if (review.state === 'PENDING') continue;
-    reviews.push({
-      ...review,
-      comments: await pages(pull + '/reviews/' + review.id + '/comments', Inline),
-    });
+    const { data } = await read(pull + '/reviews/' + review.id + '/comments');
+    reviews.push({ ...review, comments: Schema.decodeUnknownSync(Schema.Array(Inline))(data) });
   }
   await current();
   const contextRoot = join(root, 'context');
