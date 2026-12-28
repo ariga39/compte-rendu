@@ -1,6 +1,7 @@
 import { canonicalDashboardOrigin, createCloudflareOperationalLog } from '@compte-rendu/contracts';
 import type { WebhookEnv } from '@compte-rendu/scm';
 import { Effect, Result } from 'effect';
+import { accessLogin, type AccessDependencies, type AccessEnv } from './access';
 import { authRoute, noStore, requireOperator, sessionViewer } from './auth';
 import { modelSettings, type LoginEnv } from './model-settings';
 import { handleRunnerLlmControl } from '../../../../core/src/runner-llm-control';
@@ -15,7 +16,8 @@ import {
   type CoreRuntimeShape,
 } from '../../../../core/src/core-runtime';
 
-export type ApplicationEnv = LoginEnv &
+export type ApplicationEnv = AccessEnv &
+  LoginEnv &
   CoreWorkerEnv &
   WebhookEnv & { readonly RUNNER_CALLBACK_TOKEN?: string };
 
@@ -26,7 +28,10 @@ const runnerAuthorized = (request: Request, env: ApplicationEnv) =>
   Boolean(env.RUNNER_CALLBACK_TOKEN?.trim()) &&
   request.headers.get('authorization') === `Bearer ${env.RUNNER_CALLBACK_TOKEN}`;
 
-export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerDependencies = {}) {
+export function createApplication(
+  env: ApplicationEnv,
+  dependencies: CoreWorkerDependencies & AccessDependencies = {},
+) {
   const withCore = <A, E>(
     use: (core: CoreRuntimeShape) => Effect.Effect<A, E>,
     context?: RequestContext,
@@ -224,20 +229,34 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
     const runner = runnerRoutes(runnerOperations);
     return (request, url, context) => {
       const path = url.pathname;
-      const machine = runner(request, path, context);
-      if (machine) return machine;
       if (request.method === 'POST' && path === '/webhooks/gitea')
         return withCore((core) => core.handleWebhook(request), context);
-      const read = dashboardRead(request, url);
-      if (read) return read;
       if (
-        path.startsWith('/api/') ||
-        path.startsWith('/auth/') ||
-        path.startsWith('/runner-') ||
-        path.startsWith('/webhooks/')
-      )
-        return Effect.succeed(emptyNoStore(404));
-      return Effect.succeed(null);
+        request.method === 'POST' ||
+        (request.method === 'HEAD' && path === '/runner-claim') ||
+        path.startsWith('/runner-llm/')
+      ) {
+        const machine = runner(request, path, context);
+        if (machine) return machine;
+      }
+      return Effect.gen(function* () {
+        const login = yield* Effect.promise(() => accessLogin(request, env, dependencies));
+        if (!login) return emptyNoStore(401);
+        if (path === '/api/session')
+          return request.method === 'GET'
+            ? noStore(200, { signedIn: true, account: { login }, operator: false })
+            : emptyNoStore(405);
+        const read = dashboardRead(request, url);
+        if (read) return yield* read;
+        if (
+          path.startsWith('/api/') ||
+          path.startsWith('/auth/') ||
+          path.startsWith('/runner-') ||
+          path.startsWith('/webhooks/')
+        )
+          return emptyNoStore(404);
+        return null;
+      });
     };
   };
   const edge = scmPlatform(env) === 'gitea' ? giteaEdge() : githubEdge();

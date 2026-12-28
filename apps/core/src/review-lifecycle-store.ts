@@ -625,12 +625,20 @@ export const createReviewLifecycleStore = (
       database
         .prepare(
           `INSERT INTO repository_metadata
-            (installation_id, repository_id, visibility, revision, updated_at)
-           SELECT ?, ?, 'unknown', 0, ?
+            (installation_id, repository_id, full_name, visibility, revision, updated_at)
+           SELECT ?, ?, ?, 'unknown', 0, ?
            WHERE EXISTS (SELECT 1 FROM review_runs WHERE run_id = ? AND status = 'scheduled')
-           ON CONFLICT(installation_id, repository_id) DO NOTHING`,
+           ON CONFLICT(installation_id, repository_id) DO UPDATE SET
+             full_name = excluded.full_name, updated_at = excluded.updated_at
+           WHERE excluded.full_name IS NOT NULL`,
         )
-        .bind(job.installationId, job.repositoryId, occurredAt, runId),
+        .bind(
+          job.installationId,
+          job.repositoryId,
+          job.repositoryFullName ?? null,
+          occurredAt,
+          runId,
+        ),
       database
         .prepare(
           `UPDATE review_runs

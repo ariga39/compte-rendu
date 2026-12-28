@@ -255,13 +255,16 @@ export const makeCoreRuntime = (
     effortDetail,
     dashboardConfig: () =>
       Effect.succeed(
-        Response.json({ name: reviewName }, { headers: { 'cache-control': 'no-store' } }),
+        Response.json(
+          { name: reviewName, readOnly: scm.dashboardReadOnly },
+          { headers: { 'cache-control': 'no-store' } },
+        ),
       ),
-    dashboardOverview: () => port(() => getDashboardOverview(stateStore, scm.publicPullRequestUrl)),
+    dashboardOverview: () => port(() => getDashboardOverview(stateStore, scm.projectTaskIdentity)),
     listPublicJobs: (searchParams) =>
-      port(() => listPublicJobs(stateStore, searchParams, scm.publicPullRequestUrl)),
+      port(() => listPublicJobs(stateStore, searchParams, scm.projectTaskIdentity)),
     publicJobDetail: (runId) =>
-      port(() => getPublicJobDetail(stateStore, runId, scm.publicPullRequestUrl)),
+      port(() => getPublicJobDetail(stateStore, runId, scm.projectTaskIdentity)),
     reviewConfiguration: (request) =>
       handleReviewConfiguration(
         request,

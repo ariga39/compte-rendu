@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-pool-workers';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { defineConfig } from 'vitest/config';
@@ -7,7 +8,7 @@ await writeFile(
   'tests/runtime/.generated/migrations.mjs',
   `export default ${JSON.stringify(migrations)};\n`,
 );
-export default defineConfig({
+const github = {
   plugins: [
     cloudflareTest({
       wrangler: { configPath: 'tests/runtime/application.wrangler.jsonc' },
@@ -49,5 +50,52 @@ export default defineConfig({
       },
     }),
   ],
-  test: { include: ['tests/runtime/ssr.test.ts'], setupFiles: ['tests/runtime/setup.ts'] },
-});
+  test: {
+    name: 'github',
+    include: ['tests/runtime/ssr.test.ts'],
+    setupFiles: ['tests/runtime/setup.ts'],
+  },
+};
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const encode = (data: unknown) => Buffer.from(JSON.stringify(data)).toString('base64url');
+const issuer = 'https://team.cloudflareaccess.com';
+const claims =
+  encode({ alg: 'RS256', kid: 'test' }) +
+  '.' +
+  encode({
+    iss: issuer,
+    aud: 'reviews',
+    email: 'reader@example.test',
+    exp: Math.floor(Date.now() / 1000) + 600,
+  });
+const token = claims + '.' + sign('sha256', Buffer.from(claims), privateKey).toString('base64url');
+const gitea = {
+  plugins: [
+    cloudflareTest({
+      wrangler: { configPath: 'tests/runtime/application.wrangler.jsonc' },
+      miniflare: {
+        bindings: {
+          SCM_PLATFORM: 'gitea',
+          GITEA_BASE_URL: 'https://internal.test',
+          DASHBOARD_ORIGIN: 'https://reviews.test',
+          CLOUDFLARE_ACCESS_TEAM_DOMAIN: issuer,
+          CLOUDFLARE_ACCESS_AUD: 'reviews',
+          TEST_ASSERTION: token,
+        },
+        outboundService(request) {
+          if (request.url === issuer + '/cdn-cgi/access/certs')
+            return Response.json({
+              keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'test' }],
+            });
+          return new Response(null, { status: 404 });
+        },
+      },
+    }),
+  ],
+  test: {
+    name: 'gitea',
+    include: ['tests/runtime/gitea-ssr.test.ts'],
+    setupFiles: ['tests/runtime/setup.ts'],
+  },
+};
+export default defineConfig({ test: { projects: [github, gitea] } });

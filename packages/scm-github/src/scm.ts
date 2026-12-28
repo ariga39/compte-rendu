@@ -138,7 +138,30 @@ export function createGitHubCoreScm(
 
   return {
     publication,
-    publicPullRequestUrl: (name, number) => `https://github.com/${name}/pull/${number}`,
+    projectTaskIdentity(row, now) {
+      if (
+        row.repositoryVisibility !== 'public' ||
+        row.repositoryFullName === null ||
+        row.identityExpiresAt === null ||
+        row.identityExpiresAt <= now ||
+        !(
+          row.repositoryVisibilitySnapshot === 'public' ||
+          (row.repositoryVisibilitySnapshot === null && row.legacyPublicVerifiedAt !== null)
+        )
+      )
+        return { kind: 'anonymous' };
+      return {
+        kind: 'public',
+        expiresAt: row.identityExpiresAt,
+        pullRequestUrl: `https://github.com/${row.repositoryFullName}/pull/${row.pullRequestNumber}`,
+        repositoryFullName: row.repositoryFullName,
+        pullRequestNumber: row.pullRequestNumber,
+        baseRef: row.baseRef,
+        headRef: row.headRef,
+        baseSha: row.baseSha,
+        headSha: row.headSha,
+      };
+    },
     status,
     refreshMetadata,
     sink,

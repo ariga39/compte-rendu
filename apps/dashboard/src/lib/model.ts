@@ -65,9 +65,10 @@ function decodeTaskDetail(data: unknown): TaskDetail {
 }
 
 export function decorateTask(task: TaskState, generatedAt: string, timing: Timing): DatedTask {
-  const identity = task.identity.kind === 'public' ? task.identity : null;
+  const identity = task.identity.kind !== 'anonymous' ? task.identity : null;
   const serverNow = Date.parse(generatedAt);
-  const lifetime = identity ? Date.parse(identity.expiresAt) - serverNow : Number.NaN;
+  const lifetime =
+    identity?.kind === 'public' ? Date.parse(identity.expiresAt) - serverNow : Infinity;
   const requestElapsed = Math.max(0, timing.observedAt - timing.dispatchAt);
   return {
     ...task,

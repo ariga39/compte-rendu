@@ -10,6 +10,7 @@ import type {
 import { Effect } from 'effect';
 
 export interface GiteaEnv extends Partial<GiteaWebhookEnv> {
+  GITEA_PUBLIC_URL?: string;
   GITEA_BASE_URL?: string;
   GITEA_BOT_TOKEN?: string;
   GITEA?: Pick<typeof globalThis, 'fetch'>;
@@ -21,11 +22,9 @@ interface Ports extends AdmissionPorts {
 }
 
 export function createGiteaCoreScm(env: GiteaEnv, ports: Ports, checkName = DEFAULT_REVIEW_NAME) {
-  const client = createGiteaClient(
-    env.GITEA_BASE_URL?.trim().replace(/\/+$/, ''),
-    env.GITEA_BOT_TOKEN?.trim(),
-    env.GITEA,
-  );
+  const base = env.GITEA_BASE_URL?.trim().replace(/\/+$/, '');
+  const dashboardBase = env.GITEA_PUBLIC_URL?.trim().replace(/\/+$/, '') || base;
+  const client = createGiteaClient(base, env.GITEA_BOT_TOKEN?.trim(), env.GITEA);
   const origin = canonicalDashboardOrigin(env.DASHBOARD_ORIGIN);
   if (env.DASHBOARD_ORIGIN?.trim() && !origin)
     throw new Error('DASHBOARD_ORIGIN must be an HTTPS origin');
@@ -72,6 +71,7 @@ export function createGiteaCoreScm(env: GiteaEnv, ports: Ports, checkName = DEFA
         repositoryId,
         pullRequestNumber,
         trigger: 'automatic',
+        repositoryFullName: facts.repositoryFullName,
         repositoryVisibility: facts.repositoryVisibility,
         baseSha: facts.baseSha,
         headSha: facts.headSha,
@@ -85,7 +85,21 @@ export function createGiteaCoreScm(env: GiteaEnv, ports: Ports, checkName = DEFA
 
   return {
     ...adapter,
-    publicPullRequestUrl: undefined,
+    dashboardReadOnly: true,
+    projectTaskIdentity(row) {
+      if (!row.repositoryFullName || !dashboardBase || !/^https?:\/\//i.test(dashboardBase))
+        return { kind: 'anonymous' };
+      return {
+        kind: 'private',
+        pullRequestUrl: `${dashboardBase}/${row.repositoryFullName}/pulls/${row.pullRequestNumber}`,
+        repositoryFullName: row.repositoryFullName,
+        pullRequestNumber: row.pullRequestNumber,
+        baseRef: row.baseRef,
+        headRef: row.headRef,
+        baseSha: row.baseSha,
+        headSha: row.headSha,
+      };
+    },
     handleWebhook: (request) => handleGiteaWebhookEffect(request, env, submit),
     prepareRunnerClaim: Effect.fn('Gitea.prepareRunnerClaim')(function* ({ job }) {
       const target = yield* Effect.tryPromise(() =>

@@ -182,7 +182,8 @@ export function outcomeSummary(task: TaskState): string {
     }
     return 'Review cancelled; no review was published.';
   }
-  if (task.status === 'completed') return 'Review published to GitHub.';
+  if (task.status === 'completed')
+    return task.identity.kind === 'private' ? 'Review published.' : 'Review published to GitHub.';
   if (task.status === 'failed') return 'Did not finish successfully.';
   if (task.status === 'superseded') return 'This review run is no longer current.';
   return STATUS_LABEL[task.status] ?? 'Not recorded';

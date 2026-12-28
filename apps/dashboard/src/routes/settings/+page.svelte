@@ -158,7 +158,9 @@
 
 <section class="model-settings">
   <h1>Review models</h1>
-  {#if data.status === 401}
+  {#if data.readOnly}
+    <p>This dashboard is read-only. Reviews use the deployment default models.</p>
+  {:else if data.status === 401}
     <a class="bx--btn bx--btn--primary" href="/auth/github?returnTo=%2Fsettings" data-sveltekit-reload>Sign in with GitHub</a>
   {:else if data.status === 403}
     <p>{data.error ?? 'Editing requires an authorized GitHub account.'}</p>
