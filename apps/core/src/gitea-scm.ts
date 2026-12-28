@@ -6,8 +6,12 @@ import type { CoreWorkerEnv } from './core-worker';
 import type { CoreScmAdapter, ScmPorts } from './scm-platform';
 
 export function createGiteaScm(env: CoreWorkerEnv, ports: ScmPorts) {
-  const dependencies = { ...ports, github: {} };
-  const gitea = createGiteaAdapter(env);
+  const gitea = createGiteaAdapter(env, ports.stateStore);
+  const dependencies = {
+    ...ports,
+    publication: gitea.publication,
+    status: { report: gitea.report },
+  };
   const submit = Effect.fn('admitGiteaReview')(
     function* (intent: { deliveryId: string; repositoryId: number; pullRequestNumber: number }) {
       const { deliveryId, repositoryId, pullRequestNumber } = intent;
@@ -40,7 +44,8 @@ export function createGiteaScm(env: CoreWorkerEnv, ports: ScmPorts) {
   );
 
   return {
-    publication: dependencies.github,
+    publication: gitea.publication,
+    status: dependencies.status,
     handleWebhook: (request, path, ingress) => {
       if (path === '/webhooks/gitea') return handleGiteaWebhookEffect(request, ingress, submit);
       if (path === '/' || path === '/webhooks/github' || path.startsWith('/api/'))

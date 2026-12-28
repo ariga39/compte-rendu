@@ -56,13 +56,11 @@ export type {
 export {
   claimHeadStatus,
   completeReviewEffect,
-  publishTerminalCheck,
   resetPreviousReviewVerdicts,
-  setupCheck,
-  startCheckSetup,
   type ClaimHeadStatus,
   type ReviewCompletionStateStore,
 } from './review-publication';
+export { publishTerminalCheck, setupCheck, startCheckSetup } from './github-status';
 export { createReviewAdmission, type ReviewAdmissionStore } from './review-admission';
 
 export type { CoreEnv } from './core-worker';

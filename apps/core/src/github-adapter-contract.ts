@@ -11,7 +11,7 @@ export class GitHubReviewResetError extends Error {
   }
 }
 
-export interface GitHubAdapter {
+export interface GitHubAdapter extends ReviewPublicationAdapter {
   getPullRequest?(input: {
     repositoryId: number;
     pullRequestNumber: number;
@@ -22,18 +22,6 @@ export interface GitHubAdapter {
     pullRequestNumber: number;
     installationId: number;
     commenterLogin: string;
-  }): Promise<unknown>;
-  addReaction?(input: {
-    repositoryId: number;
-    installationId: number;
-    commentId: number;
-    content: 'eyes' | 'confused' | '-1';
-  }): Promise<void>;
-  createIssueComment?(input: {
-    repositoryId: number;
-    pullRequestNumber: number;
-    installationId: number;
-    body: string;
   }): Promise<unknown>;
   createCheckRun?(input: {
     pullRequestNumber: number;
@@ -65,6 +53,21 @@ export interface GitHubAdapter {
     repositoryId: number;
     installationId: number;
     signal?: AbortSignal;
+  }): Promise<unknown>;
+}
+
+export interface ReviewPublicationAdapter {
+  addReaction?(input: {
+    repositoryId: number;
+    installationId: number;
+    commentId: number;
+    content: 'eyes' | 'confused' | '-1';
+  }): Promise<void>;
+  createIssueComment?(input: {
+    repositoryId: number;
+    pullRequestNumber: number;
+    installationId: number;
+    body: string;
   }): Promise<unknown>;
   loadReviewTarget?(input: {
     repositoryId: number;

@@ -1,6 +1,7 @@
 import { MetadataInvalidationEvent, type ReviewEvent } from '@compte-rendu/contracts';
 import { handleGitHubWebhookEffect, type WebhookCoreSink } from '../../ingress/src/index';
 import { createReviewAdmission } from './review-admission';
+import { createGitHubStatus } from './github-status';
 import { claimHeadStatus, resetPreviousReviewVerdicts } from './review-publication';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { currentIso, recordOperationalLog } from './core-observability';
@@ -81,7 +82,8 @@ export function createGitHubScm(
     return summary;
   });
 
-  const admission = createReviewAdmission({ ...ports, github });
+  const status = createGitHubStatus(github, stateStore, ports.deferCheckSetup);
+  const admission = createReviewAdmission({ ...ports, publication: github, status });
   const sink = {
     submitReviewEvent: makeSubmitReviewEvent(stateStore, admission),
     invalidateMetadata: makeInvalidateMetadata(stateStore),
@@ -93,6 +95,7 @@ export function createGitHubScm(
 
   return {
     publication: github,
+    status,
     refreshMetadata,
     sink,
     handleWebhook: (request, path, ingress) => {
