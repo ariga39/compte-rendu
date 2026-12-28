@@ -1,3 +1,5 @@
+import type { PublicTaskIdentity } from '@compte-rendu/contracts';
+import type { PublicRunRow } from './dashboard-metadata-store';
 import type { WebhookIngressEnv } from '../../ingress/src/index';
 import type { ReviewPublicationAdapter } from './github-adapter-contract';
 import type { CoreWorkerDependencies } from './core-worker';
@@ -19,6 +21,8 @@ export interface RunStatusReporter {
 }
 
 export interface CoreScmAdapter {
+  readonly dashboardConfig?: { readOnly: true };
+  readonly projectTaskIdentity: (row: PublicRunRow, now: string) => PublicTaskIdentity;
   readonly status: RunStatusReporter;
   readonly publication: ReviewPublicationAdapter;
   readonly handleWebhook: (

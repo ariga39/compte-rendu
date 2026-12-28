@@ -6,6 +6,13 @@ import { createD1ReviewStateStore } from './review-state-store';
 import { createRunnerJobClient } from './runner-job-client';
 import type { CoreWorkerDependencies, CoreWorkerEnv } from './core-worker';
 
+export function scmPlatform(env: CoreWorkerEnv) {
+  if (!('SCM_PLATFORM' in env)) return 'github';
+  const platform = env.SCM_PLATFORM ?? 'github';
+  if (platform !== 'github' && platform !== 'gitea') throw new Error('Invalid SCM_PLATFORM');
+  return platform;
+}
+
 /**
  * Builds the Core ports that are shared by the Worker API and the typed
  * application edge. Construction only binds configuration; no GitHub or D1
@@ -39,7 +46,7 @@ export const createCoreInfrastructure = (
     ...(deferCheckSetup === undefined ? {} : { deferCheckSetup }),
   };
   const scm =
-    env.SCM_PLATFORM === 'gitea'
+    scmPlatform(env) === 'gitea'
       ? createGiteaScm(env, ports)
       : createGitHubScm(env, ports, dependencies);
 

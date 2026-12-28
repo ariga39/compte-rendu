@@ -1,3 +1,5 @@
+import { scmPlatform } from '../../../../core/src/core-infrastructure';
+import { privateDashboard, type AccessEnv, type AccessDependencies } from './access';
 import { canonicalDashboardOrigin, createCloudflareOperationalLog } from '@compte-rendu/contracts';
 import { Effect, Result } from 'effect';
 import { authRoute, noStore, requireOperator, sessionViewer } from './auth';
@@ -12,6 +14,7 @@ import {
 import type { WebhookIngressEnv } from '../../../../ingress/src/index';
 
 export type ApplicationEnv = LoginEnv &
+  AccessEnv &
   CoreWorkerEnv &
   WebhookIngressEnv & {
     readonly RUNNER_CALLBACK_TOKEN?: string;
@@ -24,7 +27,10 @@ const runnerAuthorized = (request: Request, env: ApplicationEnv) =>
   Boolean(env.RUNNER_CALLBACK_TOKEN?.trim()) &&
   request.headers.get('authorization') === `Bearer ${env.RUNNER_CALLBACK_TOKEN}`;
 
-export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerDependencies = {}) {
+export function createApplication(
+  env: ApplicationEnv,
+  dependencies: CoreWorkerDependencies & AccessDependencies = {},
+) {
   const withCore = <A, E>(
     use: (core: CoreRuntimeShape) => Effect.Effect<A, E>,
     context?: RequestContext,
@@ -198,8 +204,11 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
       return Effect.succeed(null);
     });
 
-  const handle = (request: Request, context?: RequestContext) =>
-    Effect.runPromise(select(request, context));
+  const guard = { github: undefined, gitea: privateDashboard }[scmPlatform(env)];
+  const handle = async (request: Request, context?: RequestContext) => {
+    const response = await guard?.(request, env, dependencies);
+    return response ?? Effect.runPromise(select(request, context));
+  };
 
   return {
     handle,

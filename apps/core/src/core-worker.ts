@@ -22,6 +22,7 @@ export interface CoreWorkerEnv extends Partial<CoreEnv> {
     refreshCatalog(scheduledTime: number): Promise<void>;
   };
   readonly SCM_PLATFORM?: 'github' | 'gitea';
+  readonly GITEA_PUBLIC_URL?: string;
   readonly GITEA_BASE_URL?: string;
   readonly GITEA_BOT_TOKEN?: string;
   readonly GITEA?: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };

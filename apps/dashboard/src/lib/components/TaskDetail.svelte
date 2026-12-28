@@ -453,7 +453,7 @@
       </Badge>
       <h1 bind:this={heading} tabindex="-1">{title}</h1>
       {#if identity}
-        <a href={identity.pullRequestUrl} target="_blank" rel="noopener noreferrer">Open pull request on GitHub</a>
+        <a href={identity.pullRequestUrl} target="_blank" rel="noopener noreferrer">Open pull request{identity.kind === 'public' ? ' on GitHub' : ''}</a>
       {/if}
       <p>
         {acceptedForCurrent

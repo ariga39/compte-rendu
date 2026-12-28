@@ -1,3 +1,4 @@
+import { canonicalDashboardOrigin } from '../packages/contracts/src/dashboard-origin.ts';
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
@@ -8,22 +9,110 @@ const instanceNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-57][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const maxCloudflareNameLength = 63;
 const longestDerivedSuffix = '-review-evidence';
-const InstallationId = Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)));
-const InstallationIds = Schema.Array(InstallationId).pipe(Schema.check(Schema.isMinLength(1)));
-const replaceRequired = (template: string, marker: string, value: string) => {
-  if (!template.includes(marker)) {
+const PositiveId = Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0)));
+const PositiveIds = Schema.Array(PositiveId).pipe(Schema.check(Schema.isMinLength(1)));
+const replaceRequired = (template: string, marker: string | RegExp, value: string) => {
+  if (typeof marker === 'string' ? !template.includes(marker) : !marker.test(template)) {
     throw new Error(`template marker not found: ${marker}`);
   }
   return template.replace(marker, () => value);
 };
 
+const github = (githubAppId: number, allowedInstallationIds: string, checkName = '') => {
+  if (!Number.isSafeInteger(githubAppId) || githubAppId <= 0) {
+    throw new Error('GitHub App ID must be a positive integer');
+  }
+  let parsedInstallationIds: readonly number[];
+  try {
+    parsedInstallationIds = Schema.decodeUnknownSync(Schema.fromJsonString(PositiveIds))(
+      allowedInstallationIds,
+    );
+  } catch {
+    throw new Error('GitHub installation IDs must be a non-empty JSON array of positive integers');
+  }
+  return (application: string) => {
+    application = replaceRequired(
+      application,
+      '"GITHUB_APP_ID": "REPLACE_WITH_GITHUB_APP_ID"',
+      `"GITHUB_APP_ID": "${githubAppId}"`,
+    );
+    application = replaceRequired(
+      application,
+      '"GITHUB_CHECK_NAME": ""',
+      `"GITHUB_CHECK_NAME": ${JSON.stringify(checkName)}`,
+    );
+
+    application = replaceRequired(
+      application,
+      '"ALLOWED_INSTALLATION_IDS": "REPLACE_WITH_GITHUB_INSTALLATION_IDS"',
+      `"ALLOWED_INSTALLATION_IDS": ${JSON.stringify(JSON.stringify(parsedInstallationIds))}`,
+    );
+
+    return application;
+  };
+};
+
+const siteUrl = Schema.NonEmptyString.check(
+  Schema.makeFilter((value) => {
+    const site = URL.parse(value);
+    return (
+      !!site &&
+      ['http:', 'https:'].includes(site.protocol) &&
+      !site.username &&
+      !site.password &&
+      !site.search &&
+      !site.hash
+    );
+  }),
+);
+const GiteaConfig = Schema.Struct({
+  baseUrl: siteUrl,
+  publicUrl: Schema.optionalKey(siteUrl),
+  repositoryIds: PositiveIds,
+  vpcServiceId: Schema.String.check(Schema.isPattern(uuidPattern)),
+  dashboardOrigin: Schema.NonEmptyString,
+  teamDomain: Schema.NonEmptyString,
+  aud: Schema.NonEmptyString,
+});
+
+const gitea = (file: string) => {
+  const config = Schema.decodeUnknownSync(Schema.fromJsonString(GiteaConfig), {
+    onExcessProperty: 'error',
+  })(readFileSync(file, 'utf8'));
+  const origin = canonicalDashboardOrigin(config.dashboardOrigin);
+  if (!origin) throw new Error('Expected an HTTPS dashboard origin');
+  const vars = {
+    SCM_PLATFORM: 'gitea',
+    GITEA_BASE_URL: config.baseUrl,
+    GITEA_PUBLIC_URL: config.publicUrl,
+    GITEA_ALLOWED_REPOSITORY_IDS: JSON.stringify(config.repositoryIds),
+    DASHBOARD_ORIGIN: origin,
+    CLOUDFLARE_ACCESS_TEAM_DOMAIN: config.teamDomain,
+    CLOUDFLARE_ACCESS_AUD: config.aud,
+  };
+  return (template: string) => {
+    const application = replaceRequired(
+      template,
+      '"workers_dev": true',
+      `"workers_dev": false,
+      "preview_urls": false,
+      "routes": ${JSON.stringify([{ pattern: new URL(origin).hostname, custom_domain: true }])}`,
+    );
+    const bindings = replaceRequired(
+      replaceRequired(application, '"GITHUB_APP_PRIVATE_KEY"', '"GITEA_BOT_TOKEN"'),
+      '"vpc_services": [',
+      `"vpc_services": [
+        {"binding":"GITEA","service_id":"${config.vpcServiceId}","remote":true},`,
+    );
+    return replaceRequired(bindings, /"vars": \{[^}]*\}/, `"vars": ${JSON.stringify(vars)}`);
+  };
+};
+
 const renderDeploymentConfigs = (
   instanceName: string,
-  githubAppId: number,
   d1DatabaseId: string,
   runnerVpcServiceId: string,
-  allowedInstallationIds: string,
-  checkName = '',
+  renderPlatform: (template: string) => string,
   relayConfigFile?: string,
 ) => {
   if (
@@ -32,22 +121,11 @@ const renderDeploymentConfigs = (
   ) {
     throw new Error('instance name must be DNS-safe and fit the derived Cloudflare resource names');
   }
-  if (!Number.isSafeInteger(githubAppId) || githubAppId <= 0) {
-    throw new Error('GitHub App ID must be a positive integer');
-  }
   if (!uuidPattern.test(d1DatabaseId)) {
     throw new Error('D1 database ID must be a UUID');
   }
   if (!uuidPattern.test(runnerVpcServiceId)) {
     throw new Error('Runner VPC Service ID must be a UUID');
-  }
-  let parsedInstallationIds: readonly number[];
-  try {
-    parsedInstallationIds = Schema.decodeUnknownSync(Schema.fromJsonString(InstallationIds))(
-      allowedInstallationIds,
-    );
-  } catch {
-    throw new Error('GitHub installation IDs must be a non-empty JSON array of positive integers');
   }
   const directory = join(process.cwd(), 'apps/dashboard');
   const output = join(directory, `wrangler.${instanceName}.jsonc`);
@@ -75,27 +153,11 @@ const renderDeploymentConfigs = (
   );
   application = replaceRequired(
     application,
-    '"GITHUB_APP_ID": "REPLACE_WITH_GITHUB_APP_ID"',
-    `"GITHUB_APP_ID": "${githubAppId}"`,
-  );
-  application = replaceRequired(
-    application,
     '"database_id": "REPLACE_WITH_D1_DATABASE_ID"',
     `"database_id": "${d1DatabaseId}"`,
   );
 
-  application = replaceRequired(
-    application,
-    '"GITHUB_CHECK_NAME": ""',
-    `"GITHUB_CHECK_NAME": ${JSON.stringify(checkName)}`,
-  );
-
-  application = replaceRequired(
-    application,
-    '"ALLOWED_INSTALLATION_IDS": "REPLACE_WITH_GITHUB_INSTALLATION_IDS"',
-    `"ALLOWED_INSTALLATION_IDS": ${JSON.stringify(JSON.stringify(parsedInstallationIds))}`,
-  );
-
+  application = renderPlatform(application);
   if (relayConfigFile !== undefined) {
     const config = Schema.decodeUnknownSync(
       Schema.fromJsonString(
@@ -165,6 +227,13 @@ const renderDeploymentConfigs = (
 };
 
 const main = (args: readonly string[]) => {
+  if (args[0] === '--gitea') {
+    if (args.length < 5 || args.length > 6)
+      throw new Error(
+        'usage: render-wrangler-config --gitea <instance-name> <d1-uuid> <runner-vpc-service-uuid> <gitea-config-file> [relay-config-file]',
+      );
+    return renderDeploymentConfigs(args[1], args[2], args[3], gitea(args[4]), args[5]);
+  }
   const checkName = args[5]?.trim();
   if (
     checkName &&
@@ -179,7 +248,13 @@ const main = (args: readonly string[]) => {
       'usage: render-wrangler-config <instance-name> <github-app-id> <d1-uuid> <runner-vpc-service-uuid> <github-installation-ids-json> [github-check-name] [relay-config-file]',
     );
   }
-  renderDeploymentConfigs(args[0], Number(args[1]), args[2], args[3], args[4], args[5], args[6]);
+  renderDeploymentConfigs(
+    args[0],
+    args[2],
+    args[3],
+    github(Number(args[1]), args[4], args[5]),
+    args[6],
+  );
 };
 
 if (fileURLToPath(import.meta.url) === resolve(process.argv[1] ?? '')) {

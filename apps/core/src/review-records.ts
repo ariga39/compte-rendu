@@ -14,6 +14,7 @@ export const ReviewJob = Schema.Struct({
   headSha: GitHubSha,
   trigger: ReviewTrigger,
   commentId: Schema.optional(Schema.Int),
+  repositoryFullName: Schema.optional(Schema.NonEmptyString),
   repositoryVisibility: Schema.optional(Schema.Literals(['private', 'public'])),
   baseRef: Schema.optional(Schema.NonEmptyString),
   headRef: Schema.optional(Schema.NonEmptyString),

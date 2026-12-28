@@ -1,7 +1,8 @@
 import type { ReviewConfiguration, RouteEffortOption } from '@compte-rendu/contracts';
 import type { PageLoad } from './$types';
 
-export const load: PageLoad = async ({ fetch, depends }) => {
+export const load: PageLoad = async ({ fetch, depends, parent }) => {
+  if ((await parent()).readOnly) return { settings: null, status: 200, error: null };
   depends('dashboard:model-settings');
   const reply = await fetch('/api/model-settings');
   if (!reply.ok) {

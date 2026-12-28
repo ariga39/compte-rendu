@@ -94,6 +94,28 @@ export function createGitHubScm(
       tokenProvider.getReadInstallationToken(input.installationId, input.repositoryId));
 
   return {
+    projectTaskIdentity(row, now) {
+      const eligible =
+        row.repositoryVisibility === 'public' &&
+        row.repositoryFullName !== null &&
+        row.identityExpiresAt !== null &&
+        row.identityExpiresAt > now &&
+        (row.repositoryVisibilitySnapshot === 'public' ||
+          (row.repositoryVisibilitySnapshot === null && row.legacyPublicVerifiedAt !== null));
+      return eligible
+        ? {
+            kind: 'public',
+            repositoryFullName: row.repositoryFullName as string,
+            pullRequestNumber: row.pullRequestNumber,
+            pullRequestUrl: `https://github.com/${row.repositoryFullName}/pull/${row.pullRequestNumber}`,
+            expiresAt: row.identityExpiresAt as string,
+            baseRef: row.baseRef,
+            headRef: row.headRef,
+            baseSha: row.baseSha,
+            headSha: row.headSha,
+          }
+        : { kind: 'anonymous' };
+    },
     publication: github,
     status,
     refreshMetadata,

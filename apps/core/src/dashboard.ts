@@ -1,3 +1,4 @@
+import type { CoreScmAdapter } from './scm-platform';
 import { DateTime, Option, Schema } from 'effect';
 import {
   ModelUsageSummary,
@@ -90,27 +91,13 @@ const publicObservationTime = (value: string | null): string | null => {
   return Option.isSome(decoded) ? DateTime.formatIso(DateTime.makeUnsafe(decoded.value)) : null;
 };
 
-export const projectPublicTask = (row: PublicRunRow, now: string): PublicTaskState => {
-  const eligible =
-    row.repositoryVisibility === 'public' &&
-    row.repositoryFullName !== null &&
-    row.identityExpiresAt !== null &&
-    row.identityExpiresAt > now &&
-    (row.repositoryVisibilitySnapshot === 'public' ||
-      (row.repositoryVisibilitySnapshot === null && row.legacyPublicVerifiedAt !== null));
-  const identity: PublicTaskState['identity'] = eligible
-    ? {
-        kind: 'public',
-        repositoryFullName: row.repositoryFullName as string,
-        pullRequestNumber: row.pullRequestNumber,
-        pullRequestUrl: `https://github.com/${row.repositoryFullName}/pull/${row.pullRequestNumber}`,
-        expiresAt: row.identityExpiresAt as string,
-        baseRef: row.baseRef,
-        headRef: row.headRef,
-        baseSha: row.baseSha,
-        headSha: row.headSha,
-      }
-    : { kind: 'anonymous' };
+type ProjectIdentity = CoreScmAdapter['projectTaskIdentity'];
+
+const projectPublicTask = (
+  row: PublicRunRow,
+  now: string,
+  project: ProjectIdentity,
+): PublicTaskState => {
   return {
     runId: row.runId,
     status: row.status,
@@ -124,7 +111,7 @@ export const projectPublicTask = (row: PublicRunRow, now: string): PublicTaskSta
           : row.resultReceivedAt !== null
             ? 'received'
             : null,
-    identity,
+    identity: project(row, now),
     decision: row.decision,
     architectDisposition: row.architectDisposition,
     receivedAt: row.createdAt,
@@ -254,6 +241,7 @@ const cursorToRunCursor = (cursor: Cursor): PublicRunCursor => ({
 
 export const getDashboardOverview = async (
   store: ReviewPublicationStateStore,
+  project: ProjectIdentity,
   now = nowIso(),
 ): Promise<Response> => {
   const since = isoFromMs(Date.parse(now) - DAY_MS);
@@ -269,7 +257,7 @@ export const getDashboardOverview = async (
       cancelledLast24h: counts.cancelledLast24h,
     },
     cleanupAttention: counts.cleanupAttention,
-    tasks: rows.map((row) => projectPublicTask(row, now)),
+    tasks: rows.map((row) => projectPublicTask(row, now, project)),
     nextCursor:
       rows.length === DEFAULT_LIMIT && last !== undefined
         ? encodeCursor('current', { status: 'all', cleanup: 'all' }, last)
@@ -280,6 +268,7 @@ export const getDashboardOverview = async (
 export const listPublicJobs = async (
   store: ReviewPublicationStateStore,
   searchParams: URLSearchParams,
+  project: ProjectIdentity,
   now = nowIso(),
 ): Promise<Response> => {
   const raw = {
@@ -314,7 +303,7 @@ export const listPublicJobs = async (
     view,
     ...(cursor === undefined ? {} : { cursor }),
   });
-  const tasks = rows.map((row) => projectPublicTask(row, now));
+  const tasks = rows.map((row) => projectPublicTask(row, now, project));
   const last = rows.at(-1);
   return json({
     generatedAt: now,
@@ -327,6 +316,7 @@ export const listPublicJobs = async (
 export const getPublicJobDetail = async (
   store: ReviewPublicationStateStore,
   rawRunId: string,
+  project: ProjectIdentity,
   now = nowIso(),
 ): Promise<Response> => {
   let runId: string;
@@ -351,11 +341,11 @@ export const getPublicJobDetail = async (
       : Option.getOrNull(
           Schema.decodeUnknownOption(Schema.fromJsonString(ModelUsageSummary))(row.modelUsage),
         );
-  const task = projectPublicTask(row, now);
+  const task = projectPublicTask(row, now, project);
   // The fixed disposition is safe without identity; its prose can name or
-  // describe a private repository, so only a currently public identity gets it.
+  // describe a private repository, so only a disclosed identity gets it.
   const architectAdvice =
-    task.identity.kind === 'public' &&
+    task.identity.kind !== 'anonymous' &&
     row.architectDisposition !== null &&
     row.architectAdvice != null
       ? { disposition: row.architectDisposition, advice: row.architectAdvice }

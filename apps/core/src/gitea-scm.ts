@@ -32,6 +32,7 @@ export function createGiteaScm(env: CoreWorkerEnv, ports: ScmPorts) {
         repositoryId,
         pullRequestNumber,
         trigger: 'automatic',
+        repositoryFullName: facts.repositoryFullName,
         repositoryVisibility: facts.repositoryVisibility,
         baseSha: facts.baseSha,
         headSha: facts.headSha,
@@ -46,6 +47,25 @@ export function createGiteaScm(env: CoreWorkerEnv, ports: ScmPorts) {
   return {
     publication: gitea.publication,
     status: dependencies.status,
+    dashboardConfig: { readOnly: true },
+    projectTaskIdentity(row) {
+      const base = (env.GITEA_PUBLIC_URL?.trim() || env.GITEA_BASE_URL?.trim())?.replace(
+        /\/+$/,
+        '',
+      );
+      if (!row.repositoryFullName || !base || !/^https?:\/\//i.test(base))
+        return { kind: 'anonymous' };
+      return {
+        kind: 'private',
+        repositoryFullName: row.repositoryFullName,
+        pullRequestNumber: row.pullRequestNumber,
+        pullRequestUrl: `${base}/${row.repositoryFullName}/pulls/${row.pullRequestNumber}`,
+        baseRef: row.baseRef,
+        headRef: row.headRef,
+        baseSha: row.baseSha,
+        headSha: row.headSha,
+      };
+    },
     handleWebhook: (request, path, ingress) => {
       if (path === '/webhooks/gitea') return handleGiteaWebhookEffect(request, ingress, submit);
       if (path === '/' || path === '/webhooks/github' || path.startsWith('/api/'))

@@ -258,13 +258,15 @@ export const makeCoreRuntime = (
     dashboardConfig: () =>
       Effect.succeed(
         Response.json(
-          { name: env.GITHUB_CHECK_NAME?.trim() || DEFAULT_REVIEW_NAME },
+          { ...scm.dashboardConfig, name: env.GITHUB_CHECK_NAME?.trim() || DEFAULT_REVIEW_NAME },
           { headers: { 'cache-control': 'no-store' } },
         ),
       ),
-    dashboardOverview: () => port(() => getDashboardOverview(stateStore)),
-    listPublicJobs: (searchParams) => port(() => listPublicJobs(stateStore, searchParams)),
-    publicJobDetail: (runId) => port(() => getPublicJobDetail(stateStore, runId)),
+    dashboardOverview: () => port(() => getDashboardOverview(stateStore, scm.projectTaskIdentity)),
+    listPublicJobs: (searchParams) =>
+      port(() => listPublicJobs(stateStore, searchParams, scm.projectTaskIdentity)),
+    publicJobDetail: (runId) =>
+      port(() => getPublicJobDetail(stateStore, runId, scm.projectTaskIdentity)),
     reviewConfiguration: (request) =>
       handleReviewConfiguration(
         request,

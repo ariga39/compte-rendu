@@ -32,7 +32,7 @@ function webhook(action = 'opened', pull = pr) {
   });
 }
 
-function fixture(options: Partial<ApplicationEnv> = {}) {
+function fixture(options: Partial<ApplicationEnv> = {}, accessKey?: CryptoKey) {
   const database = new SqliteD1Database();
   onTestFinished(() => database.close());
   const store = createD1ReviewStateStore(database);
@@ -82,7 +82,7 @@ function fixture(options: Partial<ApplicationEnv> = {}) {
           return Response.json({ id: 1, login: 'bot' });
         if (
           request.url ===
-            'http://internal/forge/api/v1/repos/team/project/statuses/' + pr.head.sha &&
+            'http://internal/forge/api/v1/repos/team/project/statuses/' + live.pull.head.sha &&
           request.method === 'POST'
         ) {
           statuses.push(await request.json());
@@ -114,7 +114,7 @@ function fixture(options: Partial<ApplicationEnv> = {}) {
     },
     ...options,
   };
-  const app = createApplication(env);
+  const app = createApplication(env, accessKey ? { accessKey: async () => accessKey } : {});
   const claim = () =>
     store.claimNextJob({
       jobId: crypto.randomUUID(),
@@ -530,4 +530,216 @@ it('publishes after a short review page with a malformed total count', async () 
   });
   expect((await callback()).status).toBe(202);
   expect(reviews).toHaveLength(2);
+});
+
+const access = {
+  DASHBOARD_ORIGIN: 'https://reviews.test',
+  CLOUDFLARE_ACCESS_TEAM_DOMAIN: 'team.cloudflareaccess.com',
+  CLOUDFLARE_ACCESS_AUD: 'review-app',
+};
+
+it('rejects private pages and JSON before dispatch even with spoofed Access identity headers', async () => {
+  const { app } = fixture(access);
+  for (const path of [
+    '/',
+    '/help',
+    '/history',
+    '/settings',
+    '/jobs/id',
+    '/api/dashboard',
+    '/api/dashboard-config',
+    '/api/jobs',
+    '/api/jobs/id',
+    '/api/session',
+  ]) {
+    const response = await app.fetch(
+      new Request(access.DASHBOARD_ORIGIN + path, {
+        headers: { 'Cf-Access-Authenticated-User-Email': 'reader@example.test' },
+      }),
+    );
+    expect(response.status, path).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.text()).toBe('');
+  }
+});
+
+const accessKeys = () =>
+  crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    false,
+    ['sign', 'verify'],
+  );
+const keys = await accessKeys();
+async function assertion(overrides = {}, key = keys.privateKey) {
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const payload = {
+    iss: 'https://team.cloudflareaccess.com',
+    aud: ['review-app'],
+    exp: Math.floor(Date.now() / 1000) + 300,
+    email: 'reader@example.test',
+    ...overrides,
+  };
+  const data = encode({ alg: 'RS256' }) + '.' + encode(payload);
+  const signature = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    key,
+    new TextEncoder().encode(data),
+  );
+  return data + '.' + Buffer.from(signature).toString('base64url');
+}
+const browser = (path: string, token: string, origin = access.DASHBOARD_ORIGIN) =>
+  new Request(origin + path, { headers: { 'Cf-Access-Jwt-Assertion': token } });
+
+it('requires a signed, current Access assertion for this application and origin', async () => {
+  const { app } = fixture(access, keys.publicKey);
+  for (const token of [
+    'bad',
+    await assertion({}, (await accessKeys()).privateKey),
+    await assertion({ iss: 'https://wrong.test' }),
+    await assertion({ aud: 'other' }),
+    await assertion({ exp: 1 }),
+    await assertion({ exp: undefined }),
+    await assertion({ nbf: 4102444800 }),
+  ]) {
+    expect((await app.fetch(browser('/api/jobs', token))).status).toBe(401);
+  }
+  const jwt = await assertion();
+  expect((await app.fetch(browser('/api/jobs', jwt, 'https://preview.workers.dev'))).status).toBe(
+    403,
+  );
+  for (const missing of Object.keys(access)) {
+    const broken = fixture({ ...access, [missing]: '' }, keys.publicKey);
+    expect((await broken.app.fetch(browser('/api/jobs', jwt))).status).toBe(503);
+  }
+  for (const request of [
+    browser('/api/session', jwt),
+    new Request(access.DASHBOARD_ORIGIN + '/api/session', {
+      headers: { cookie: 'CF_Authorization=' + jwt },
+    }),
+  ]) {
+    const response = await app.fetch(request);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      signedIn: true,
+      account: { login: 'reader@example.test' },
+      operator: false,
+    });
+  }
+});
+
+it('keeps only the read dashboard and independently authenticated machine endpoints', async () => {
+  const { app } = fixture(access, keys.publicKey);
+  const jwt = await assertion();
+  for (const path of [
+    '/auth/github',
+    '/api/model-settings',
+    '/api/jobs/id/cancel',
+    '/api/jobs/id/effort-details',
+    '/api/review-configuration',
+    '/api/review-configuration/catalog',
+    '/runner-read-token',
+    '/webhooks/github',
+    '/api/other',
+    '/runner-claim/extra',
+  ]) {
+    for (const method of ['GET', 'POST']) {
+      const response = await app.fetch(new Request(browser(path, jwt), { method }));
+      expect([404, 405], path).toContain(response.status);
+    }
+  }
+  for (const path of [
+    '/runner-claim',
+    '/runner-evidence',
+    '/runner-callback',
+    '/runner-progress',
+    '/runner-llm/revoke',
+    '/runner-llm/usage',
+    '/runner-llm/issue-v2',
+  ]) {
+    for (const method of path === '/runner-claim' ? ['HEAD', 'POST'] : ['POST']) {
+      const request = new Request(access.DASHBOARD_ORIGIN + path, { method });
+      expect((await app.fetch(request)).status).toBe(401);
+      request.headers.set('authorization', 'Bearer test-runner');
+      expect([200, 204, 400, 503], path).toContain((await app.fetch(request)).status);
+    }
+  }
+});
+
+it('reviews the updated head and serves the private job from D1 after Gitea goes offline', async () => {
+  const { app, live, reviews, statuses } = fixture(
+    { ...access, GITEA_PUBLIC_URL: 'https://forge.test/site/' },
+    keys.publicKey,
+  );
+  expect((await app.fetch(webhook())).status).toBe(202);
+  live.pull = { ...pr, head: { ...pr.head, sha: 'c'.repeat(40) } };
+  expect((await app.fetch(webhook('synchronized', live.pull))).status).toBe(202);
+  const input = (await (await app.fetch(runnerRequest('runner-claim'))).json()) as RunnerJobInput;
+  expect(input.headSha).toBe(live.pull.head.sha);
+  const data = JSON.parse(await successfulCallback(input.runId, input.id, input.attempt));
+  const advice = 'Reuse the queue.';
+  data.result.markdown +=
+    '\n## Architect disposition\n\n**Rewrite or change approach**\n\n' + advice + '\n';
+  data.result.architect = { disposition: 'rewrite', adviceLength: advice.length };
+  const usage = {
+    version: 1,
+    models: [
+      {
+        route: 'reviewer',
+        model: 'model',
+        requests: 1,
+        incompleteRequests: 0,
+        inputTokens: { total: 200, reportedRequests: 1 },
+        uncachedInputTokens: null,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
+        outputTokens: null,
+        reasoningTokens: null,
+      },
+    ],
+  };
+  expect(
+    (
+      await app.fetch(
+        runnerRequest(
+          'runner-callback',
+          JSON.stringify({ ...data, usage, baseSha: input.baseSha, headSha: input.headSha }),
+        ),
+      )
+    ).status,
+  ).toBe(202);
+  expect(reviews).toMatchObject([{ commit_id: input.headSha, state: 'COMMENT' }]);
+  expect(statuses.at(-1)).toMatchObject({
+    state: 'success',
+    target_url: access.DASHBOARD_ORIGIN + '/jobs/' + input.runId,
+  });
+  live.status = 503;
+  const path = '/api/jobs/' + input.runId;
+  expect((await app.fetch(new Request(access.DASHBOARD_ORIGIN + path))).status).toBe(401);
+  const jwt = await assertion();
+  const response = await app.fetch(browser(path, jwt));
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  const identity = {
+    repositoryFullName: 'team/project',
+    pullRequestNumber: 4,
+    pullRequestUrl: 'https://forge.test/site/team/project/pulls/4',
+    baseRef: 'main',
+    headRef: 'feature',
+    baseSha: pr.base.sha,
+    headSha: live.pull.head.sha,
+  };
+  expect(await response.json()).toMatchObject({
+    task: { status: 'completed', identity },
+    usage,
+    architectAdvice: { advice },
+  });
+  expect(await (await app.fetch(browser('/api/jobs', jwt))).json()).toMatchObject({
+    tasks: expect.arrayContaining([
+      expect.objectContaining({ identity: expect.objectContaining(identity) }),
+    ]),
+  });
 });
