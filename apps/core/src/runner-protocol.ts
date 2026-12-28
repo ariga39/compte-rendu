@@ -17,13 +17,12 @@ import {
   type ReviewResetOperation,
 } from '@compte-rendu/contracts';
 import { currentIso, recordOperationalLog } from './core-observability';
-import type { CoreScmAdapter } from './scm-platform';
+import { reportExpiredClaims, reportTerminalStatus, type CoreScmAdapter } from './scm-platform';
 import type { CoreWorkerEnv } from './core-worker';
 import type { D1ReviewStateStore } from './review-state-store';
 import type { ReviewDisposition } from './review-records';
 import type { ReviewOutcome } from './review-records';
 import { formatReviewFailureComment } from './review-publication-format';
-import { publishExpiredClaimChecks, publishTerminalCheck } from './review-publication';
 import { storePublicationRecord } from './publication-record';
 import {
   readDesiredRunnerConcurrency,
@@ -64,7 +63,7 @@ export interface RunnerProtocolDependencies {
 
 export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) => {
   const { env, stateStore, log, scm, completeReview, validateProgressSnapshot } = dependencies;
-  const { publication: github } = scm;
+  const { publication: publisher } = scm;
 
   const markRunFailed = (
     outcome: ReviewOutcome,
@@ -126,11 +125,11 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
         (failureTransitioned || supersessionRetained) &&
         winner.trigger === 'manual' &&
         winner.commentId !== undefined &&
-        github.addReaction !== undefined
+        publisher.addReaction !== undefined
       ) {
         yield* Effect.tryPromise({
           try: () =>
-            github.addReaction!({
+            publisher.addReaction!({
               repositoryId: winner.repositoryId,
               installationId: winner.installationId,
               commentId: winner.commentId!,
@@ -139,16 +138,11 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           catch: () => undefined,
         }).pipe(Effect.catch(() => Effect.succeed(undefined)));
       }
-      if (failed && winner.checkRunId !== undefined && github.updateCheckRun !== undefined) {
-        yield* Effect.tryPromise({
-          try: () => publishTerminalCheck({ github, stateStore, runId }),
-          catch: () => undefined,
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-      }
-      if (notificationClaimed && failed && github.createIssueComment !== undefined) {
+      if (failed) yield* reportTerminalStatus(scm.status, stateStore, runId);
+      if (notificationClaimed && failed && publisher.createIssueComment !== undefined) {
         yield* Effect.tryPromise({
           try: () =>
-            github.createIssueComment!({
+            publisher.createIssueComment!({
               repositoryId: winner.repositoryId,
               pullRequestNumber: winner.pullRequestNumber,
               installationId: winner.installationId,
@@ -250,17 +244,7 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
         );
       }
       if (outcome.status === 'completed') {
-        if (outcome.checkRunId !== undefined && github.updateCheckRun !== undefined) {
-          yield* bestEffort(
-            () =>
-              publishTerminalCheck({
-                github,
-                stateStore,
-                runId: callback.runId,
-              }),
-            undefined,
-          );
-        }
+        yield* reportTerminalStatus(scm.status, stateStore, callback.runId);
         return new Response(null, { status: 202 });
       }
       const markCallbackFailed = () =>
@@ -323,11 +307,11 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           if (
             outcome.trigger === 'manual' &&
             outcome.commentId !== undefined &&
-            github.addReaction !== undefined
+            publisher.addReaction !== undefined
           ) {
             yield* bestEffort(
               () =>
-                github.addReaction!({
+                publisher.addReaction!({
                   repositoryId: outcome.repositoryId,
                   installationId: outcome.installationId,
                   commentId: outcome.commentId!,
@@ -336,17 +320,7 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
               undefined,
             );
           }
-          if (outcome.checkRunId !== undefined && github.updateCheckRun !== undefined) {
-            yield* bestEffort(
-              () =>
-                publishTerminalCheck({
-                  github,
-                  stateStore,
-                  runId: callback.runId,
-                }),
-              undefined,
-            );
-          }
+          yield* reportTerminalStatus(scm.status, stateStore, callback.runId);
           return new Response(null, { status: 202 });
         }
         if (outcome.status === 'failed') {
@@ -376,22 +350,8 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           return new Response(null, { status: 503 });
         }
         if (finalOutcome.status === 'cancelled') return new Response(null, { status: 202 });
-        if (
-          disposition === 'completed' &&
-          finalOutcome.status === 'completed' &&
-          finalOutcome.checkRunId !== undefined &&
-          github.updateCheckRun !== undefined
-        ) {
-          yield* bestEffort(
-            () =>
-              publishTerminalCheck({
-                github,
-                stateStore,
-                runId: callback.runId,
-              }),
-            undefined,
-          );
-        }
+        if (disposition === 'completed' && finalOutcome.status === 'completed')
+          yield* reportTerminalStatus(scm.status, stateStore, callback.runId);
         return new Response(null, { status: finalOutcome.status === 'failed' ? 503 : 202 });
       }
 
@@ -632,7 +592,7 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           requestId,
           attempt: 1,
           occurredAt,
-          onExpiredClaims: (claims) => publishExpiredClaimChecks(github, stateStore, claims),
+          onExpiredClaims: reportExpiredClaims(scm.status, stateStore),
         }),
       );
       if (claim.kind === 'empty') return noContent();
@@ -682,17 +642,7 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
           const superseded = yield* port(() => stateStore.getRunOutcome(claim.runId));
           if (superseded?.status !== 'superseded' || superseded.runnerJobId !== undefined)
             return yield* Effect.fail(new Error('Supersession failed'));
-          if (superseded.checkRunId !== undefined && github.updateCheckRun !== undefined) {
-            yield* bestEffort(
-              () =>
-                publishTerminalCheck({
-                  github,
-                  stateStore,
-                  runId: claim.runId,
-                }),
-              undefined,
-            );
-          }
+          yield* reportTerminalStatus(scm.status, stateStore, claim.runId);
           return noContent();
         });
 
@@ -762,45 +712,13 @@ export const createRunnerProtocol = (dependencies: RunnerProtocolDependencies) =
         if (current.runnerJobId !== claim.jobId || current.runnerAttempt !== claim.attempt) {
           return noContent();
         }
-        const wroteInProgress =
-          !claim.replay && current.checkRunId !== undefined && github.updateCheckRun !== undefined;
-        if (wroteInProgress) {
-          yield* bestEffort(
-            () =>
-              github.updateCheckRun!({
-                runId: claim.runId,
-                repositoryId: current.repositoryId,
-                pullRequestNumber: current.pullRequestNumber,
-                headSha: current.headSha,
-                installationId: current.installationId,
-                checkRunId: current.checkRunId!,
-                status: 'in_progress',
-              }),
-            undefined,
-          );
-        }
-        // A cancellation can win while the in_progress Check write is in flight.
-        // Re-read before handing the job to Runner so the claim is released and
-        // one direct best-effort write can replace the stale in-progress state.
+        const attempted =
+          !claim.replay && (yield* bestEffort(() => scm.status.report(claim.runId, current), true));
+        // Cancellation may win while the pending write is in flight. Repair
+        // the status before releasing the undelivered claim.
         const latest = yield* bestEffort(() => stateStore.getRunOutcome(claim.runId), current);
         if (latest?.status === 'cancelled') {
-          const checkRunId = latest.checkRunId ?? current.checkRunId;
-          if (wroteInProgress && checkRunId !== undefined) {
-            yield* bestEffort(
-              () =>
-                github.updateCheckRun!({
-                  runId: claim.runId,
-                  repositoryId: latest.repositoryId,
-                  pullRequestNumber: latest.pullRequestNumber,
-                  headSha: latest.headSha,
-                  installationId: latest.installationId,
-                  checkRunId,
-                  status: 'cancelled',
-                  cancellationReason: 'manual',
-                }),
-              undefined,
-            );
-          }
+          if (attempted) yield* bestEffort(() => scm.status.report(claim.runId, latest), false);
           return yield* releaseUndeliveredCancellation();
         }
         if (

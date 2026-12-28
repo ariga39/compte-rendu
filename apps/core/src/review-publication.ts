@@ -9,17 +9,18 @@ import {
   type ReviewDecision,
   ReviewResetOperation,
 } from '@compte-rendu/contracts';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import type { CancellationStore } from './cancellation-store';
 import type { CheckRunStore } from './check-run-store';
 import { currentIso, recordOperationalLog } from './core-observability';
 import {
   GitHubReviewResetError,
-  type GitHubAdapter,
+  type ReviewPublicationAdapter,
   type ReviewPublicationCreateResult,
   type ReviewPublicationPayload,
 } from './github-adapter-contract';
-import type { ReviewCheckSetupDefer, ReviewJob, ReviewOutcome } from './review-records';
+import { reportTerminalStatus, type RunStatusReporter } from './scm-platform';
+import type { ReviewJob } from './review-records';
 import {
   formatReviewFailureComment,
   formatReviewPublicationMarker,
@@ -38,17 +39,17 @@ export class ReviewResetFailed extends Schema.TaggedError<ReviewResetFailed>()(
 ) {}
 
 export const resetPreviousReviewVerdicts = Effect.fn('resetPreviousReviewVerdicts')(function* (
-  github: GitHubAdapter,
+  publisher: ReviewPublicationAdapter,
   stateStore: ReviewCompletionStateStore,
   runId: string,
   job: ReviewJob,
 ) {
-  if (github.dismissPreviousReviews === undefined) return;
+  if (publisher.dismissPreviousReviews === undefined) return;
   return yield* Effect.tryPromise({
     try: async () => {
       const previousRunIds = await stateStore.listPriorReviewRunIds(runId);
       if (previousRunIds.length === 0) return;
-      return await github.dismissPreviousReviews!({
+      return await publisher.dismissPreviousReviews!({
         repositoryId: job.repositoryId,
         pullRequestNumber: job.pullRequestNumber,
         installationId: job.installationId,
@@ -70,6 +71,7 @@ export const resetPreviousReviewVerdicts = Effect.fn('resetPreviousReviewVerdict
 
 const ReviewPublicationTarget = Schema.Struct({
   headSha: GitHubSha,
+  state: Schema.optional(Schema.Literals(['open', 'closed'])),
 });
 
 const ReviewPublicationCreateResult = Schema.Union([
@@ -82,15 +84,15 @@ type ReviewPublicationTarget = typeof ReviewPublicationTarget.Type;
 export type ClaimHeadStatus = 'current' | 'stale' | 'unavailable';
 
 export const claimHeadStatus = Effect.fn('claimHeadStatus')(function* (
-  github: GitHubAdapter,
+  publisher: ReviewPublicationAdapter,
   job: ReviewJob,
 ) {
   // Without the lookup the claim cannot establish freshness, so it must fail
   // closed. The deployed adapter always provides it.
-  if (github.loadReviewTarget === undefined) return 'unavailable' as const;
+  if (publisher.loadReviewTarget === undefined) return 'unavailable' as const;
   return yield* Effect.tryPromise({
     try: async () => {
-      const value = await github.loadReviewTarget!({
+      const value = await publisher.loadReviewTarget!({
         repositoryId: job.repositoryId,
         pullRequestNumber: job.pullRequestNumber,
         installationId: job.installationId,
@@ -149,9 +151,10 @@ export const recoverArchitectAdvice = (
 
 export const completeReviewEffect = Effect.fn('completeReview')(function* (
   input: { runId: string; output: unknown; reconcileClaimedAt?: string },
-  github: GitHubAdapter,
+  publisher: ReviewPublicationAdapter,
   stateStore: ReviewCompletionStateStore,
   log: OperationalLog | undefined,
+  status: RunStatusReporter,
 ) {
   let occurredAt = yield* currentIso;
   let decision: ReviewDecision | undefined;
@@ -187,13 +190,6 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
   )
     return 'ignored' as const;
   if (outcome.status === 'cancelled') return 'cancelled' as const;
-  const updateCheck = Effect.fn('updateReviewCheck')(function* () {
-    if (outcome.checkRunId === undefined || github.updateCheckRun === undefined) return;
-    yield* Effect.tryPromise({
-      try: () => publishTerminalCheck({ github, stateStore, runId: input.runId }),
-      catch: () => undefined,
-    }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-  });
   const claimFailureNotification = Effect.fn('claimFailureNotification')(function* () {
     return yield* Effect.tryPromise({
       try: () => stateStore.claimRunPublication({ runId: input.runId, occurredAt }),
@@ -204,11 +200,11 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
     claimed: boolean,
   ) {
     if (!claimed) return;
-    yield* updateCheck();
-    if (github.createIssueComment === undefined) return;
+    yield* reportTerminalStatus(status, stateStore, input.runId);
+    if (publisher.createIssueComment === undefined) return;
     const created = yield* Effect.tryPromise({
       try: async () => {
-        await github.createIssueComment!({
+        await publisher.createIssueComment!({
           repositoryId: outcome.repositoryId,
           pullRequestNumber: outcome.pullRequestNumber,
           installationId: outcome.installationId,
@@ -233,11 +229,11 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
     if (
       outcome.trigger === 'manual' &&
       outcome.commentId !== undefined &&
-      github.addReaction !== undefined
+      publisher.addReaction !== undefined
     ) {
       yield* Effect.tryPromise({
         try: () =>
-          github.addReaction!({
+          publisher.addReaction!({
             repositoryId: outcome.repositoryId,
             installationId: outcome.installationId,
             commentId: outcome.commentId!,
@@ -246,7 +242,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
         catch: () => undefined,
       }).pipe(Effect.catch(() => Effect.succeed(undefined)));
     }
-    yield* updateCheck();
+    yield* reportTerminalStatus(status, stateStore, input.runId);
     yield* recordPublicationTerminal(log, input.runId, { outcome: 'superseded' });
     return 'ignored' as const;
   }
@@ -254,11 +250,11 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
     if (
       outcome.trigger === 'manual' &&
       outcome.commentId !== undefined &&
-      github.addReaction !== undefined
+      publisher.addReaction !== undefined
     ) {
       yield* Effect.tryPromise({
         try: () =>
-          github.addReaction!({
+          publisher.addReaction!({
             repositoryId: outcome.repositoryId,
             installationId: outcome.installationId,
             commentId: outcome.commentId!,
@@ -288,11 +284,11 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
   const manualReaction = (content: '-1' | 'confused') =>
     outcome.trigger !== 'manual' ||
     outcome.commentId === undefined ||
-    github.addReaction === undefined
+    publisher.addReaction === undefined
       ? Effect.succeed(undefined)
       : Effect.tryPromise({
           try: () =>
-            github.addReaction!({
+            publisher.addReaction!({
               repositoryId: outcome.repositoryId,
               installationId: outcome.installationId,
               commentId: outcome.commentId!,
@@ -370,8 +366,8 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
   architect = recoverArchitectAdvice(decodedOutput);
 
   if (
-    github.loadReviewTarget === undefined ||
-    github.createReview === undefined ||
+    publisher.loadReviewTarget === undefined ||
+    publisher.createReview === undefined ||
     outcome.baseSha === null ||
     outcome.headSha === null
   ) {
@@ -381,7 +377,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
   if (outcome.publicationClaimedAt === undefined) {
     const target = yield* Effect.tryPromise({
       try: () =>
-        github.loadReviewTarget!({
+        publisher.loadReviewTarget!({
           repositoryId: outcome.repositoryId,
           pullRequestNumber: outcome.pullRequestNumber,
           installationId: outcome.installationId,
@@ -398,7 +394,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
       Effect.catch(() => Effect.succeed(undefined)),
     );
 
-    if (target !== undefined && target.headSha !== outcome.headSha) {
+    if (target !== undefined && (target.state === 'closed' || target.headSha !== outcome.headSha)) {
       const supersededAt = yield* currentIso;
       const superseded = yield* Effect.tryPromise({
         try: () =>
@@ -417,7 +413,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
         return 'failed' as const;
       }
       yield* manualReaction('confused');
-      yield* updateCheck();
+      yield* reportTerminalStatus(status, stateStore, input.runId);
       yield* recordPublicationTerminal(log, input.runId, { outcome: 'superseded' });
       return 'ignored' as const;
     }
@@ -436,11 +432,11 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
 
   const marker = formatReviewPublicationMarker(input.runId);
   const lookupMarker = () =>
-    github.findReviewByMarker === undefined
+    publisher.findReviewByMarker === undefined
       ? Effect.succeed({ ok: true as const, review: undefined })
       : Effect.tryPromise({
           try: () =>
-            github.findReviewByMarker!({
+            publisher.findReviewByMarker!({
               repositoryId: outcome.repositoryId,
               pullRequestNumber: outcome.pullRequestNumber,
               installationId: outcome.installationId,
@@ -473,7 +469,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
     // still be publishing. Never issue another POST for this run.
     const reconciledAt = yield* currentIso;
     const age = Date.parse(reconciledAt) - Date.parse(outcome.publicationClaimedAt);
-    if (github.findReviewByMarker !== undefined && age >= REVIEW_ATTEMPT_BUDGET_MS) {
+    if (publisher.findReviewByMarker !== undefined && age >= REVIEW_ATTEMPT_BUDGET_MS) {
       const failed = yield* Effect.tryPromise(() =>
         stateStore.markSchedulingFailed({
           runId: input.runId,
@@ -482,7 +478,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
         }),
       );
       if (failed) {
-        yield* updateCheck();
+        yield* reportTerminalStatus(status, stateStore, input.runId);
         yield* recordPublicationTerminal(log, input.runId, {
           outcome: 'failed',
           reason: 'publication_uncertain',
@@ -514,7 +510,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
 
   const publication = yield* Effect.tryPromise({
     try: () =>
-      github.createReview!({
+      publisher.createReview!({
         repositoryId: outcome.repositoryId,
         pullRequestNumber: outcome.pullRequestNumber,
         installationId: outcome.installationId,
@@ -548,7 +544,7 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
       return 'failed' as const;
     }
     yield* manualReaction('confused');
-    yield* updateCheck();
+    yield* reportTerminalStatus(status, stateStore, input.runId);
     yield* recordPublicationTerminal(log, input.runId, { outcome: 'superseded' });
     return 'ignored' as const;
   }
@@ -572,211 +568,4 @@ export const completeReviewEffect = Effect.fn('completeReview')(function* (
   }
   yield* recordPublicationTerminal(log, input.runId, { outcome: 'published' });
   return 'completed' as const;
-});
-
-const checkStatusForOutcome = (
-  outcome: ReviewOutcome | undefined,
-): 'in_progress' | 'success' | 'failure' | 'cancelled' | undefined =>
-  outcome?.status === 'completed'
-    ? 'success'
-    : outcome?.status === 'failed'
-      ? 'failure'
-      : outcome?.status === 'superseded' || outcome?.status === 'cancelled'
-        ? 'cancelled'
-        : outcome?.status === 'scheduled' && outcome.runnerJobId !== undefined
-          ? 'in_progress'
-          : undefined;
-
-export const publishTerminalCheck = async (input: {
-  github: GitHubAdapter;
-  stateStore: ReviewCompletionStateStore;
-  runId: string;
-}): Promise<boolean> => {
-  const { github, stateStore, runId } = input;
-  if (github.updateCheckRun === undefined) return false;
-  const outcome = await stateStore.getRunOutcome(runId);
-  const status = checkStatusForOutcome(outcome);
-  if (
-    outcome === undefined ||
-    outcome.checkRunId === undefined ||
-    status === undefined ||
-    status === 'in_progress' ||
-    outcome.status === 'cancelled'
-  ) {
-    return false;
-  }
-  await github.updateCheckRun({
-    runId,
-    repositoryId: outcome.repositoryId,
-    pullRequestNumber: outcome.pullRequestNumber,
-    headSha: outcome.headSha,
-    installationId: outcome.installationId,
-    checkRunId: outcome.checkRunId,
-    status,
-    ...(status === 'success' && outcome.decision !== undefined
-      ? { decision: outcome.decision }
-      : {}),
-  });
-  return true;
-};
-
-export const publishExpiredClaimChecks = async (
-  github: GitHubAdapter,
-  stateStore: ReviewCompletionStateStore,
-  runIds: readonly string[],
-): Promise<void> => {
-  await Promise.allSettled(
-    runIds.map((runId) => publishTerminalCheck({ github, stateStore, runId })),
-  );
-};
-
-const checkSetupLeaseDuration = { minutes: 1 } as const;
-
-export const setupCheck = Effect.fn('setupCheck')(function* (
-  github: GitHubAdapter,
-  stateStore: ReviewCompletionStateStore,
-  runId: string,
-  job: ReviewJob,
-) {
-  let setupClaim: string | undefined;
-  {
-    const now = yield* DateTime.now;
-    setupClaim = DateTime.formatIso(now);
-    const staleBefore = DateTime.formatIso(DateTime.subtract(now, checkSetupLeaseDuration));
-    const claimed = yield* Effect.tryPromise({
-      try: () => stateStore.claimCheckSetup({ runId, claimedAt: setupClaim!, staleBefore }),
-      catch: () => false,
-    }).pipe(Effect.catch(() => Effect.succeed(false)));
-    if (!claimed) return;
-  }
-  if (github.createCheckRun !== undefined) {
-    const checkRun = yield* Effect.tryPromise({
-      try: () =>
-        github.createCheckRun!({
-          repositoryId: job.repositoryId,
-          pullRequestNumber: job.pullRequestNumber,
-          installationId: job.installationId,
-          headSha: job.headSha,
-          runId,
-        }),
-      catch: () => undefined,
-    }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-    if (checkRun !== undefined) {
-      const recorded = yield* Effect.tryPromise({
-        try: () =>
-          stateStore.recordCheckRun({
-            runId,
-            checkRunId: checkRun.id,
-            ...(setupClaim === undefined ? {} : { setupClaim }),
-          }),
-        catch: () => false,
-      }).pipe(Effect.catch(() => Effect.succeed(false)));
-      if (recorded) {
-        const current = yield* Effect.tryPromise({
-          try: () => stateStore.getRunOutcome(runId),
-          catch: () => undefined,
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-        const status = checkStatusForOutcome(current);
-        const deliverTerminal = (outcome: ReviewOutcome) =>
-          Effect.tryPromise({
-            try: () =>
-              publishTerminalCheck({
-                github,
-                stateStore,
-                runId,
-              }).then(() => outcome),
-            catch: () => undefined,
-          }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-        const endCancelled = (outcome: ReviewOutcome) =>
-          Effect.tryPromise({
-            try: () =>
-              github.updateCheckRun!({
-                runId,
-                repositoryId: outcome.repositoryId,
-                pullRequestNumber: outcome.pullRequestNumber,
-                headSha: outcome.headSha,
-                installationId: outcome.installationId,
-                checkRunId: checkRun.id,
-                status: 'cancelled',
-                cancellationReason: 'manual',
-              }),
-            catch: () => undefined,
-          }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-        if (current !== undefined && status !== undefined && github.updateCheckRun !== undefined) {
-          if (current.status === 'cancelled') {
-            yield* endCancelled(current);
-          } else if (status !== 'in_progress') {
-            yield* deliverTerminal(current);
-          } else {
-            yield* Effect.tryPromise({
-              try: () =>
-                github.updateCheckRun!({
-                  runId,
-                  repositoryId: current.repositoryId,
-                  pullRequestNumber: current.pullRequestNumber,
-                  headSha: current.headSha,
-                  installationId: current.installationId,
-                  checkRunId: checkRun.id,
-                  status,
-                }),
-              catch: () => undefined,
-            }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-            const latest = yield* Effect.tryPromise({
-              try: () => stateStore.getRunOutcome(runId),
-              catch: () => undefined,
-            }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-            const latestStatus = checkStatusForOutcome(latest);
-            if (
-              latest !== undefined &&
-              latestStatus !== undefined &&
-              latestStatus !== 'in_progress'
-            ) {
-              if (latest.status === 'cancelled') yield* endCancelled(latest);
-              else yield* deliverTerminal(latest);
-            }
-          }
-        }
-      }
-      if (!recorded) {
-        yield* Effect.tryPromise({
-          try: () =>
-            stateStore.markCheckSetupFailed({
-              runId,
-              ...(setupClaim === undefined ? {} : { setupClaim }),
-            }),
-          catch: () => false,
-        }).pipe(Effect.catch(() => Effect.succeed(false)));
-      }
-    } else {
-      yield* Effect.tryPromise({
-        try: () =>
-          stateStore.markCheckSetupFailed({
-            runId,
-            ...(setupClaim === undefined ? {} : { setupClaim }),
-          }),
-        catch: () => false,
-      }).pipe(Effect.catch(() => Effect.succeed(false)));
-    }
-  } else {
-    yield* Effect.tryPromise({
-      try: () =>
-        stateStore.markCheckSetupFailed({
-          runId,
-          ...(setupClaim === undefined ? {} : { setupClaim }),
-        }),
-      catch: () => false,
-    }).pipe(Effect.catch(() => Effect.succeed(false)));
-  }
-});
-
-export const startCheckSetup = Effect.fn('startCheckSetup')(function* (
-  github: GitHubAdapter,
-  stateStore: ReviewCompletionStateStore,
-  runId: string,
-  job: ReviewJob,
-  defer?: ReviewCheckSetupDefer,
-) {
-  const task = setupCheck(github, stateStore, runId, job);
-  if (defer === undefined) return yield* task;
-  yield* Effect.sync(() => defer(task));
 });

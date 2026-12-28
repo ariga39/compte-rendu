@@ -1,3 +1,4 @@
+import { createGitHubStatus } from '../../apps/core/src/github-status';
 import { Effect } from 'effect';
 import {
   createReviewAdmission,
@@ -23,7 +24,15 @@ export const createReviewCoordinator = (dependencies: {
   readonly deferCheckSetup?: ReviewCheckSetupDefer;
   readonly log?: OperationalLog;
 }) => {
-  const admission = createReviewAdmission(dependencies);
+  const admission = createReviewAdmission({
+    ...dependencies,
+    publication: dependencies.github,
+    status: createGitHubStatus(
+      dependencies.github,
+      dependencies.stateStore,
+      dependencies.deferCheckSetup,
+    ),
+  });
   return {
     handleReviewEvent: (event: unknown): Promise<ReviewDisposition> =>
       Effect.runPromise(admission.handleReviewEvent(event)),

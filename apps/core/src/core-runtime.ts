@@ -10,8 +10,8 @@ import { recordOperationalLog } from './core-observability';
 import type { CoreWorkerDependencies, CoreWorkerEnv } from './core-worker';
 import { createJobControl } from './job-control';
 import { readPublicationRecord } from './publication-record';
-import type { CoreScmAdapter } from './scm-platform';
-import { completeReviewEffect, publishTerminalCheck } from './review-publication';
+import { reportTerminalStatus, type CoreScmAdapter } from './scm-platform';
+import { completeReviewEffect } from './review-publication';
 import { handleReviewConfiguration, refreshReviewCatalog } from './review-configuration';
 import type { ReviewCheckSetupDefer } from './review-records';
 import { createRunnerProtocol } from './runner-protocol';
@@ -87,9 +87,8 @@ export const makeCoreRuntime = (
     dependencies,
     host.deferCheckSetup,
   );
-  const { publication: github } = scm;
   const completeReview = (input: Parameters<typeof completeReviewEffect>[0]) =>
-    completeReviewEffect(input, github, stateStore, log);
+    completeReviewEffect(input, scm.publication, stateStore, log, scm.status);
   const protocol = createRunnerProtocol({
     env,
     stateStore,
@@ -98,7 +97,7 @@ export const makeCoreRuntime = (
     completeReview,
     validateProgressSnapshot,
   });
-  const jobControl = createJobControl(stateStore, github, runner, log);
+  const jobControl = createJobControl(stateStore, scm.status, runner, log);
 
   const reconcilePublications = Effect.fn('CoreRuntime.reconcilePublications')(function* (
     now: number,
@@ -148,11 +147,9 @@ export const makeCoreRuntime = (
         if (!terminal || terminal.status === 'scheduled') {
           return yield* Effect.fail(new Error('Publication still pending'));
         }
-        if (terminal.status === 'completed' && terminal.checkRunId !== undefined) {
+        if (terminal.status === 'completed') {
           reason = 'check';
-          yield* Effect.tryPromise(() => publishTerminalCheck({ github, stateStore, runId })).pipe(
-            Effect.catch(() => Effect.succeed(false)),
-          );
+          yield* reportTerminalStatus(scm.status, stateStore, runId);
         }
         return true;
       }).pipe(

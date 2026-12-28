@@ -1,4 +1,5 @@
-import { runScheduledMetadataRefresh } from './support/core-worker-runtime';
+import { deferred, failedCallback, successfulCallback } from './support/core-worker-harness';
+import { createCoreWorker, runScheduledMetadataRefresh } from './support/core-worker-runtime';
 import { MAX_WEBHOOK_BYTES, type RunnerJobInput } from '../packages/contracts/src';
 import { createHmac } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
@@ -35,8 +36,25 @@ function fixture(options: Partial<ApplicationEnv> = {}) {
   const database = new SqliteD1Database();
   onTestFinished(() => database.close());
   const store = createD1ReviewStateStore(database);
-  const live = { pull: pr, status: 200 };
-  const app = createApplication({
+  const live = {
+    pull: pr,
+    status: 200,
+    loseResponse: false,
+    statusCode: 201,
+    beforeRepo: undefined as (() => Promise<void>) | undefined,
+    afterListing: () => {},
+  };
+  const statuses: unknown[] = [];
+  const reviews: {
+    id: number;
+    state: string;
+    body: string;
+    commit_id: string;
+    user: { login: string };
+  }[] = [];
+  const env: ApplicationEnv = {
+    RUNNER_CALLBACK_TOKEN: 'test-runner',
+    EVIDENCE_BUCKET: { put: async () => undefined },
     REVIEW_DB: database,
     SCM_PLATFORM: 'gitea',
     WEBHOOK_SECRET: secret,
@@ -48,27 +66,61 @@ function fixture(options: Partial<ApplicationEnv> = {}) {
         const request = new Request(input, init);
         if (request.headers.get('authorization') !== 'token test-bot')
           return new Response(null, { status: 401 });
-        if (request.url === 'http://internal/forge/api/v1/repositories/7')
+        if (request.url === 'http://internal/forge/api/v1/repositories/7') {
+          await live.beforeRepo?.();
           return Response.json({
             id: 7,
             full_name: 'team/project',
             private: true,
             html_url: 'https://forge.test/team/project',
           });
+        }
         if (request.url === 'http://internal/forge/api/v1/repos/team/project/pulls/4')
           return Response.json(live.pull, { status: live.status });
+        if (request.url === 'http://internal/forge/api/v1/user')
+          return Response.json({ id: 1, login: 'bot' });
+        if (
+          request.url ===
+            'http://internal/forge/api/v1/repos/team/project/statuses/' + pr.head.sha &&
+          request.method === 'POST'
+        ) {
+          statuses.push(await request.json());
+          return Response.json({}, { status: live.statusCode });
+        }
+        const path = 'http://internal/forge/api/v1/repos/team/project/pulls/4/reviews';
+        if (request.url.startsWith(path + '?limit=50&page=')) {
+          const page = Number(new URL(request.url).searchParams.get('page'));
+          live.afterListing();
+          return Response.json(reviews.slice((page - 1) * 50, page * 50), {
+            headers: { 'X-Total-Count': String(reviews.length) },
+          });
+        }
+        if (request.url === path && request.method === 'POST') {
+          const { body, event, commit_id } = (await request.json()) as Record<string, string>;
+          const review = {
+            id: reviews.length + 1,
+            body: body!,
+            state: event!,
+            commit_id: commit_id!,
+            user: { login: 'bot' },
+          };
+          reviews.push(review);
+          if (live.loseResponse) throw new Error('response lost');
+          return Response.json(review);
+        }
         return new Response(null, { status: 404 });
       },
     },
     ...options,
-  });
+  };
+  const app = createApplication(env);
   const claim = () =>
     store.claimNextJob({
       jobId: crypto.randomUUID(),
       attempt: 1,
       occurredAt: new Date().toISOString(),
     });
-  return { app, claim, live, store };
+  return { app, claim, live, store, reviews, statuses, core: createCoreWorker(env) };
 }
 
 it('rejects missing or invalid raw signatures and delivery IDs', async () => {
@@ -309,4 +361,156 @@ it('fails a Gitea claim when the live PR is unavailable', async () => {
     view: 'history',
   });
   expect(row?.status).toBe('failed');
+});
+
+async function running(options?: Partial<ApplicationEnv>) {
+  const f = fixture(options);
+  await f.app.fetch(webhook());
+  const input = (await (await f.app.fetch(runnerRequest('runner-claim'))).json()) as RunnerJobInput;
+  const callback = async (decision = 'comment') => {
+    const make = decision === 'failed' ? failedCallback : successfulCallback;
+    const data = JSON.parse(await make(input.runId, input.id, input.attempt));
+    if (data.result) data.result.decision = decision;
+    return f.app.fetch(
+      runnerRequest(
+        'runner-callback',
+        JSON.stringify({ ...data, headSha: input.headSha, baseSha: input.baseSha }),
+      ),
+    );
+  };
+  return { ...f, runId: input.runId, callback };
+}
+it.each([
+  ['approve', 'APPROVED'],
+  ['comment', 'COMMENT'],
+  ['request_changes', 'REQUEST_CHANGES'],
+])('publishes one native %s review across duplicate callbacks', async (decision, event) => {
+  const { callback, reviews, runId, store } = await running();
+  expect((await callback(decision)).status).toBe(202);
+  expect((await callback(decision)).status).toBe(202);
+  expect(reviews).toMatchObject([
+    {
+      state: event,
+      commit_id: pr.head.sha,
+      body: expect.stringContaining(`<!-- compte-rendu:run:${runId} -->`),
+    },
+  ]);
+  expect(await store.getRunOutcome(runId)).toMatchObject({ status: 'completed', decision });
+});
+it('recovers a lost POST response on page two only for the matching marker, bot, SHA and verdict', async () => {
+  const { reviews, live, callback, runId } = await running();
+  const match = {
+    id: 1,
+    state: 'COMMENT',
+    user: { login: 'bot' },
+    commit_id: pr.head.sha,
+    body: `<!-- compte-rendu:run:${runId} -->`,
+  };
+  reviews.push(
+    { ...match, state: 'APPROVED' },
+    { ...match, user: { login: 'other' } },
+    { ...match, commit_id: pr.base.sha },
+  );
+  while (reviews.length < 50) reviews.push({ ...match, body: 'unrelated' });
+  live.loseResponse = true;
+  expect((await callback()).status).toBe(202);
+  expect((await callback()).status).toBe(202);
+  expect(reviews).toHaveLength(51);
+});
+it.each([{ state: 'closed' }, { merged: true }, { head: { ...pr.head, sha: 'c'.repeat(40) } }])(
+  'supersedes a PR changed during marker lookup %j',
+  async (change) => {
+    const { live, callback, runId, reviews, store } = await running();
+    live.afterListing = () => {
+      live.pull = { ...pr, ...change };
+    };
+    expect((await callback()).status).toBe(202);
+    expect(reviews).toEqual([]);
+    expect((await store.getRunOutcome(runId))?.status).toBe('superseded');
+  },
+);
+it('reports a pending status for the claimed PR with its dashboard URL', async () => {
+  const { statuses, runId } = await running({
+    DASHBOARD_ORIGIN: 'https://reviews.test',
+    GITHUB_CHECK_NAME: '  Review ',
+  });
+  expect(statuses).toMatchObject([
+    { state: 'pending', context: 'Review/pr-4', target_url: `https://reviews.test/jobs/${runId}` },
+  ]);
+});
+it.each([
+  ['approve', 'success', /approved/i],
+  ['comment', 'success', /advice submitted/i],
+  ['request_changes', 'failure', /changes requested/i],
+  ['failed', 'error', /failed/i],
+] as const)('reports terminal status for %s', async (decision, state, description) => {
+  const { callback, statuses } = await running();
+  expect((await callback(decision)).status).toBe(202);
+  expect(statuses.at(-1)).toEqual({
+    state,
+    description: expect.stringMatching(description),
+    context: 'Compte-rendu review/pr-4',
+  });
+});
+it('reports manual cancellation and suppresses a late verdict', async () => {
+  const { core, runId, statuses, reviews, callback } = await running();
+  expect((await core.cancelReview(runId, 1)).status).toBe(202);
+  await callback();
+  expect(reviews).toEqual([]);
+  expect(statuses.at(-1)).toMatchObject({ state: 'error', description: 'Review cancelled' });
+});
+it('reports an expired claim when the next Runner polls', async () => {
+  const { app, store, statuses } = fixture();
+  await app.fetch(webhook());
+  await store.claimNextJob({ jobId: 'old', attempt: 1, occurredAt: '2020-01-01T00:00:00.000Z' });
+  await app.fetch(runnerRequest('runner-claim'));
+  expect(statuses).toMatchObject([{ state: 'error' }]);
+});
+it('skips a delayed failure after a fresh attempt claims the same PR and SHA', async () => {
+  const { app, live, statuses, callback, runId, store } = await running();
+  const blocked = deferred<void>();
+  const release = deferred<void>();
+  live.beforeRepo = () => {
+    live.beforeRepo = undefined;
+    blocked.resolve();
+    return release.promise;
+  };
+  const old = callback('failed');
+  await blocked.promise;
+  await store.claimReview({
+    deliveryId: 'retry',
+    job: {
+      trigger: 'manual',
+      installationId: 1,
+      repositoryId: 7,
+      pullRequestNumber: 4,
+      baseSha: pr.base.sha,
+      headSha: pr.head.sha,
+    },
+    occurredAt: new Date().toISOString(),
+  });
+  const fresh = await app.fetch(runnerRequest('runner-claim'));
+  release.resolve();
+  expect(((await fresh.json()) as RunnerJobInput).runId).not.toBe(runId);
+  expect((await old).status).toBe(202);
+  expect(statuses).toMatchObject([{ state: 'pending' }, { state: 'pending' }]);
+});
+it.each([404, 503])('keeps publication complete when status returns %i', async (status) => {
+  const { callback, live, reviews, store, runId } = await running();
+  live.statusCode = status;
+  expect((await callback()).status).toBe(202);
+  expect((await callback()).status).toBe(202);
+  expect(reviews).toHaveLength(1);
+  expect((await store.getRunOutcome(runId))?.status).toBe('completed');
+});
+
+it('supersedes an already closed PR even if its reviews are unavailable', async () => {
+  const { live, callback, store, runId, reviews } = await running();
+  live.pull = { ...pr, state: 'closed' };
+  live.afterListing = () => {
+    throw new Error('reviews unavailable');
+  };
+  expect((await callback()).status).toBe(202);
+  expect((await store.getRunOutcome(runId))?.status).toBe('superseded');
+  expect(reviews).toEqual([]);
 });

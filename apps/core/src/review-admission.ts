@@ -6,23 +6,20 @@ import {
 } from '@compte-rendu/contracts';
 import { Effect, Schema } from 'effect';
 import type { CancellationStore } from './cancellation-store';
+import { reportTerminalStatus, reportExpiredClaims, type RunStatusReporter } from './scm-platform';
 import type { CheckRunStore } from './check-run-store';
 import { currentIso, recordOperationalLog } from './core-observability';
-import type { GitHubAdapter } from './github-adapter-contract';
+import type { GitHubAdapter, ReviewPublicationAdapter } from './github-adapter-contract';
 import {
   completeReviewEffect,
-  publishExpiredClaimChecks,
-  publishTerminalCheck,
   resetPreviousReviewVerdicts,
   ReviewResetFailed,
-  startCheckSetup,
   type ReviewCompletionStateStore,
 } from './review-publication';
 import {
   ReviewJob,
   type CancelRunnerJob,
   type ReviewApproval,
-  type ReviewCheckSetupDefer,
   type ReviewDeliveryRecord,
 } from './review-records';
 import type { ReviewLifecycleStore } from './review-lifecycle-store';
@@ -70,11 +67,11 @@ const jobForEvent = (
 });
 
 export interface AdmissionDependencies {
-  readonly github: GitHubAdapter;
+  readonly publication: ReviewPublicationAdapter;
   readonly stateStore: ReviewCompletionStateStore;
   readonly cancelRunnerJob?: CancelRunnerJob;
   readonly log?: OperationalLog;
-  readonly deferCheckSetup?: ReviewCheckSetupDefer;
+  readonly status: RunStatusReporter;
 }
 
 export const claimAndSchedule = (
@@ -84,7 +81,7 @@ export const claimAndSchedule = (
   approval?: ReviewApproval,
 ) =>
   Effect.gen(function* () {
-    const { github, stateStore, cancelRunnerJob, log, deferCheckSetup } = dependencies;
+    const { publication, stateStore, cancelRunnerJob, log, status } = dependencies;
     const occurredAt = yield* currentIso;
     const validatedJob = yield* Schema.decodeUnknownEffect(ReviewJob)(job).pipe(
       Effect.mapError(() => new SchedulingFailed({ message: 'Review job is invalid' })),
@@ -96,7 +93,7 @@ export const claimAndSchedule = (
           job: validatedJob,
           occurredAt,
           approval,
-          onExpiredClaims: (claims) => publishExpiredClaimChecks(github, stateStore, claims),
+          onExpiredClaims: reportExpiredClaims(status, stateStore),
         }),
       catch: () => new SchedulingFailed({ message: 'Review state could not be claimed' }),
     }).pipe(
@@ -114,8 +111,8 @@ export const claimAndSchedule = (
     );
 
     if (claim.kind !== 'claimed') {
-      if (claim.runId !== undefined && claim.checkSetupStatus === 'pending') {
-        yield* startCheckSetup(github, stateStore, claim.runId, job, deferCheckSetup);
+      if (status.setup && claim.runId !== undefined && claim.checkSetupStatus === 'pending') {
+        yield* status.setup(claim.runId, job);
       }
       return {
         disposition: claim.disposition,
@@ -131,29 +128,15 @@ export const claimAndSchedule = (
 
     if (claim.supersededRunIds !== undefined) {
       for (const supersededRunId of claim.supersededRunIds) {
-        const supersededOutcome = yield* Effect.tryPromise({
-          try: () => stateStore.getRunOutcome(supersededRunId),
-          catch: () => undefined,
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-        if (supersededOutcome?.checkRunId !== undefined && github.updateCheckRun !== undefined) {
-          yield* Effect.tryPromise({
-            try: () =>
-              publishTerminalCheck({
-                github,
-                stateStore,
-                runId: supersededRunId,
-              }),
-            catch: () => undefined,
-          }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-        }
+        yield* reportTerminalStatus(status, stateStore, supersededRunId);
       }
     }
 
-    yield* startCheckSetup(github, stateStore, claim.runId, job, deferCheckSetup);
+    if (status.setup) yield* status.setup(claim.runId, job);
 
     // Eager cleanup is retried by the claim path. A late failure here must not
     // overwrite a run whose Runner already confirmed the reset and started.
-    yield* resetPreviousReviewVerdicts(github, stateStore, claim.runId, job).pipe(
+    yield* resetPreviousReviewVerdicts(publication, stateStore, claim.runId, job).pipe(
       Effect.catch((error) =>
         recordOperationalLog(log, {
           phase: 'core',
@@ -174,27 +157,13 @@ export const claimAndSchedule = (
       if (cancelRunnerJob === undefined) {
         return { disposition: 'scheduled' as const, ...admission };
       }
-      const supersededOutcome = yield* Effect.tryPromise({
-        try: () => stateStore.getRunOutcome(claim.activeRunnerJob!.runId),
-        catch: () => undefined,
-      }).pipe(Effect.catch(() => Effect.succeed(undefined)));
       const superseded = yield* Effect.tryPromise({
         try: () =>
           stateStore.markRunSuperseded({ runId: claim.activeRunnerJob!.runId, occurredAt }),
         catch: () => false,
       }).pipe(Effect.catch(() => Effect.succeed(false)));
       if (!superseded) return { disposition: 'scheduled' as const, ...admission };
-      if (supersededOutcome?.checkRunId !== undefined && github.updateCheckRun !== undefined) {
-        yield* Effect.tryPromise({
-          try: () =>
-            publishTerminalCheck({
-              github,
-              stateStore,
-              runId: claim.activeRunnerJob!.runId,
-            }),
-          catch: () => undefined,
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-      }
+      yield* reportTerminalStatus(status, stateStore, claim.activeRunnerJob.runId);
       const canceled = yield* Effect.tryPromise({
         try: () => cancelRunnerJob(claim.activeRunnerJob!.jobId, claim.activeRunnerJob!.claimedAt),
         catch: () => undefined,
@@ -358,8 +327,10 @@ const lookupSuiteCheckCandidates = Effect.fn('lookupSuiteCheckCandidates')(funct
   });
 });
 
-const createReviewEventHandler = (dependencies: AdmissionDependencies) => {
-  const { github, stateStore, log } = dependencies;
+type GitHubAdmissionDependencies = AdmissionDependencies & { publication: GitHubAdapter };
+
+const createReviewEventHandler = (dependencies: GitHubAdmissionDependencies) => {
+  const { publication: github, stateStore, log } = dependencies;
 
   const handleAutomaticEvent = Effect.fn('handleAutomaticReviewEvent')(function* (
     event: Extract<ReviewEvent, { event: 'pull_request' }>,
@@ -609,7 +580,7 @@ const createReviewEventHandler = (dependencies: AdmissionDependencies) => {
   });
 };
 
-export const createReviewAdmission = (dependencies: AdmissionDependencies) => {
+export const createReviewAdmission = (dependencies: GitHubAdmissionDependencies) => {
   const handleReviewEvent = createReviewEventHandler(dependencies);
   return {
     // A malformed direct event is ignored; other typed scheduling failures are
@@ -621,7 +592,13 @@ export const createReviewAdmission = (dependencies: AdmissionDependencies) => {
         Effect.catch(() => Effect.succeed('failed' as const)),
       ),
     completeReview: (input: { runId: string; output: unknown; reconcileClaimedAt?: string }) =>
-      completeReviewEffect(input, dependencies.github, dependencies.stateStore, dependencies.log),
+      completeReviewEffect(
+        input,
+        dependencies.publication,
+        dependencies.stateStore,
+        dependencies.log,
+        dependencies.status,
+      ),
   };
 };
 
