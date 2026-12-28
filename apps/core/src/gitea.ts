@@ -33,9 +33,9 @@ const Bot = Schema.Struct({ id: Schema.Int, login: Schema.NonEmptyString });
 const Review = Schema.Struct({
   id: Schema.Int,
   state: Schema.NonEmptyString,
-  body: Schema.String,
+  body: Schema.NullOr(Schema.String),
   commit_id: Schema.String,
-  user: Schema.Struct({ login: Schema.NonEmptyString }),
+  user: Schema.NullOr(Schema.Struct({ login: Schema.NonEmptyString })),
 });
 const events = {
   APPROVE: 'APPROVED',
@@ -109,12 +109,13 @@ export const createGiteaAdapter = (
         const reviews = Schema.decodeUnknownSync(Schema.Array(Review))(await response.json());
         const match = reviews.find(
           (review) =>
-            review.user.login === bot.login &&
+            review.user?.login === bot.login &&
             review.commit_id === expected.headSha &&
             review.state === events[expected.event] &&
-            review.body.includes(marker),
+            review.body?.includes(marker),
         );
         if (match) return match;
+        if (reviews.length < 50) return undefined;
         seen += reviews.length;
         const link = response.headers.get('link');
         if (

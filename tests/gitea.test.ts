@@ -40,6 +40,7 @@ function fixture(options: Partial<ApplicationEnv> = {}) {
     pull: pr,
     status: 200,
     loseResponse: false,
+    totalCount: undefined as string | undefined,
     statusCode: 201,
     beforeRepo: undefined as (() => Promise<void>) | undefined,
     afterListing: () => {},
@@ -48,9 +49,9 @@ function fixture(options: Partial<ApplicationEnv> = {}) {
   const reviews: {
     id: number;
     state: string;
-    body: string;
+    body: string | null;
     commit_id: string;
-    user: { login: string };
+    user: { login: string } | null;
   }[] = [];
   const env: ApplicationEnv = {
     RUNNER_CALLBACK_TOKEN: 'test-runner',
@@ -92,7 +93,7 @@ function fixture(options: Partial<ApplicationEnv> = {}) {
           const page = Number(new URL(request.url).searchParams.get('page'));
           live.afterListing();
           return Response.json(reviews.slice((page - 1) * 50, page * 50), {
-            headers: { 'X-Total-Count': String(reviews.length) },
+            headers: { 'X-Total-Count': live.totalCount ?? String(reviews.length) },
           });
         }
         if (request.url === path && request.method === 'POST') {
@@ -408,6 +409,8 @@ it('recovers a lost POST response on page two only for the matching marker, bot,
   };
   reviews.push(
     { ...match, state: 'APPROVED' },
+    { ...match, user: null },
+    { ...match, body: null },
     { ...match, user: { login: 'other' } },
     { ...match, commit_id: pr.base.sha },
   );
@@ -513,4 +516,18 @@ it('supersedes an already closed PR even if its reviews are unavailable', async 
   expect((await callback()).status).toBe(202);
   expect((await store.getRunOutcome(runId))?.status).toBe('superseded');
   expect(reviews).toEqual([]);
+});
+
+it('publishes after a short review page with a malformed total count', async () => {
+  const { live, callback, reviews } = await running();
+  live.totalCount = 'invalid';
+  reviews.push({
+    id: 1,
+    state: 'COMMENT',
+    user: { login: 'other' },
+    commit_id: pr.head.sha,
+    body: 'Existing review',
+  });
+  expect((await callback()).status).toBe(202);
+  expect(reviews).toHaveLength(2);
 });
