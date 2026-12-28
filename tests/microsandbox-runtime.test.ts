@@ -47,8 +47,14 @@ it.skipIf(!process.env.CR_MICROSANDBOX_NATIVE_IMAGE)(
       memoryGib: 2,
       env: [],
       modelResource: 'relay.review.test:443',
-      githubResource: 'api.github.com:443',
-      githubReadToken: 'synthetic-gh',
+      checkoutMode: 'clone',
+      readOnlyMounts: [],
+      scmSecret: {
+        service: 'github',
+        name: 'GH_TOKEN',
+        host: 'api.github.com',
+        value: 'synthetic-gh',
+      },
       modelTokenFile: token,
     });
     try {
@@ -70,7 +76,7 @@ it.skipIf(!process.env.CR_MICROSANDBOX_NATIVE_IMAGE)(
       expect(result.exitCode, result.stderr).toBe(0);
       expect(result.stdout).toContain('opencode v2.5.1');
       await expect(readFile(join(checkoutRoot, 'forbidden'))).rejects.toThrow();
-      await runtime.updateGithubReadToken!('synthetic-rotated');
+      await runtime.updateScmReadToken!('synthetic-rotated');
       const exported = await runtime.copyOut('/tmp/probe', join(root, 'output'), exec);
       expect(exported.exitCode, exported.stderr).toBe(0);
       expect(await readFile(join(root, 'output', 'logs', 'output'), 'utf8')).toBe('evidence');
@@ -133,12 +139,13 @@ it('destroys the sandbox after a pending credential update settles', async () =>
       memoryGib: 2,
       env: [],
       modelResource: 'relay.example:443',
-      githubResource: 'api.github.com:443',
-      githubReadToken: 'initial',
+      checkoutMode: 'clone',
+      readOnlyMounts: [],
+      scmSecret: { service: 'github', name: 'GH_TOKEN', host: 'api.github.com', value: 'initial' },
       modelTokenFile: token,
     });
     await runtime.setup(exec);
-    const rotation = runtime.updateGithubReadToken!('replacement');
+    const rotation = runtime.updateScmReadToken!('replacement');
     await started;
     await Promise.all([runtime.destroy(exec), rotation]);
     expect(present).toBe(false);

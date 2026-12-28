@@ -16,7 +16,7 @@ import type {
   SessionIdentity,
 } from './opencode-multi-review.js';
 import type { ProgressReporter } from './progress-reporter.js';
-import type { ReadTokenLease } from './read-token-lease.js';
+import type { RunnerScmAdapter } from './scm-adapter.js';
 import type { JobSandbox, RunnerProcessResult } from './sandbox-runtime.js';
 
 export const MAX_DIAGNOSTIC_STDERR_BYTES = 4 * 1024;
@@ -71,8 +71,7 @@ export interface ExecutionJob {
   readonly handle: JobHandle;
   readonly state: ExecutionJobState;
   readonly input: JobExecutionInput;
-  readonly repositoryUrl: string;
-  repositoryReadToken: string;
+  scm?: RunnerScmAdapter;
   readonly id: string;
   readonly sandboxName: string;
   usage?: ModelUsageSummary;
@@ -98,7 +97,6 @@ export interface ExecutionJob {
   multiReview?: RunnerMultiReviewEvidence;
   sandbox?: JobSandbox;
   checkoutRoot?: string;
-  contextRoot?: string;
   configRoot?: string;
   /** Grant descriptors frozen for this attempt. */
   descriptors?: readonly ModelRouteDescriptor[];
@@ -117,7 +115,6 @@ export interface ExecutionJob {
   claimDeadlineAt: number;
   deadlineAt: number;
   deadlineLimit: 'claim' | 'credential';
-  readToken?: ReadTokenLease;
   processCredentialValues: string[];
   executionStartedAt?: string;
   submissionCompletedAt?: string;
@@ -125,10 +122,8 @@ export interface ExecutionJob {
   progress?: ProgressReporter;
 }
 
-export const readTokenSecretValues = (job: ExecutionJob): string[] =>
-  [...new Set([job.repositoryReadToken, ...(job.readToken?.secrets ?? [])])].filter(
-    (value) => value.length > 0,
-  );
+export const repositoryRedactions = (job: ExecutionJob) =>
+  job.scm ? [job.scm.checkoutSource.repositoryUrl] : [];
 
 export const trackProcessCredentialValues = (
   job: ExecutionJob,
@@ -142,7 +137,7 @@ export const trackProcessCredentialValues = (
 
 export const jobCredentialValues = (job: ExecutionJob): string[] =>
   [
-    ...new Set([...readTokenSecretValues(job), job.grantToken, ...job.processCredentialValues]),
+    ...new Set([...(job.scm?.secrets ?? []), job.grantToken, ...job.processCredentialValues]),
   ].filter((value): value is string => value !== undefined && value.length > 0);
 
 export const remainingExecutionMs = (job: ExecutionJob) => Math.max(0, job.deadlineAt - Date.now());
@@ -159,11 +154,10 @@ export const deadlineFailure = (job: ExecutionJob): NonNullable<ExecutionJobStat
 export const boundedDiagnostic = (job: ExecutionJob, value: string | undefined) => {
   if (value === undefined || value.length === 0) return undefined;
   let sanitized = value;
-  for (const secret of [...readTokenSecretValues(job), job.grantToken]) {
-    if (secret !== undefined && secret.length > 0)
-      sanitized = sanitized.replaceAll(secret, '[redacted]');
-  }
-  sanitized = sanitized.replaceAll(job.repositoryUrl, '[repository]');
+  for (const secret of jobCredentialValues(job))
+    sanitized = sanitized.replaceAll(secret, '[redacted]');
+  for (const url of repositoryRedactions(job))
+    sanitized = sanitized.replaceAll(url, '[repository]');
   sanitized = Array.from(sanitized, (character) => {
     const code = character.charCodeAt(0);
     return code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 126)

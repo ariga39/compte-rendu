@@ -72,12 +72,24 @@ export interface SandboxExecPort {
   run: HostRun;
 }
 
+export interface SandboxScmConfig {
+  readonly checkoutMode: 'clone' | 'read-only';
+  readonly readOnlyMounts: readonly string[];
+  /** A proxied credential also grants HTTPS egress to its host. */
+  readonly scmSecret?: {
+    readonly service: string;
+    readonly name: string;
+    readonly host: string;
+    readonly value: string;
+  };
+}
+
 /**
  * The identity and host paths a per-job sandbox needs. Backend command paths,
  * images, secret placeholders, network rules and cleanup bookkeeping stay
  * inside each backend; the Runner only supplies job facts.
  */
-export interface SandboxJobSpec {
+export interface SandboxJobSpec extends SandboxScmConfig {
   /** Immutable Runner Job id/attempt identity used to derive unique resource names. */
   readonly id: string;
   readonly name: string;
@@ -104,10 +116,6 @@ export interface SandboxJobSpec {
    * command line, configuration and evidence.
    */
   readonly modelTokenFile: string;
-  readonly contextRoot?: string;
-  readonly githubResource?: string;
-  /** Per-job GitHub read token; backends pass it via child env, never argv. */
-  readonly githubReadToken?: string;
 }
 
 /** Backend-private proof needed to confirm an already recorded cleanup. */
@@ -150,11 +158,11 @@ export interface JobSandbox {
     options?: RunnerProcessOptions,
   ): Promise<RunnerProcessResult>;
   /**
-   * Replaces the active GitHub read credential at the same sandbox-scoped
+   * Replaces the active SCM read credential at the same sandbox-scoped
    * destination. Backends without an atomically updateable destination omit
    * this, and the Runner keeps the initial credential's hard expiry cap.
    */
-  updateGithubReadToken?(token: string): Promise<void>;
+  updateScmReadToken?(token: string): Promise<void>;
   /** Removes every owned resource and confirms the sandbox identity is gone; rejects otherwise. */
   destroy(exec: SandboxExecPort): Promise<void>;
 }

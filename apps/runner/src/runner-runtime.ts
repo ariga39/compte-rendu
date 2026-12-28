@@ -1,3 +1,4 @@
+import { createRunnerScmFactory } from './scm-adapter.js';
 import { giteaReadConfig } from './gitea-context.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -191,7 +192,7 @@ export const createRunnerRuntime = (options: RunnerRuntimeOptions) => {
     log: options.log,
     createExecutor(timing: ExecutorTimingDependencies) {
       return createJobExecutor({
-        gitea,
+        createScm: createRunnerScmFactory(gitea, readTokenClient),
         backend: sandboxBackend,
         process: executeProcess,
         evidenceRoot,
@@ -207,7 +208,6 @@ export const createRunnerRuntime = (options: RunnerRuntimeOptions) => {
         progressFetch,
         grants: grantRevoker,
         llmServiceClient,
-        readTokenClient,
         serviceBaseUrl,
         modelResource,
         log: options.log,

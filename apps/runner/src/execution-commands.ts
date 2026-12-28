@@ -11,7 +11,7 @@ import {
   MAX_DIAGNOSTIC_STDERR_BYTES,
   boundedDiagnostic,
   jobCredentialValues,
-  readTokenSecretValues,
+  repositoryRedactions,
   remainingExecutionMs,
   trackProcessCredentialValues,
   type ExecutionJob,
@@ -86,7 +86,7 @@ export const createCommandRunner = ({
         ...processOptions,
         captureStderr: processOptions.captureStderr ?? diagnostic !== undefined,
         stderrRedactions:
-          diagnostic === undefined ? redactions : [...redactions, job.repositoryUrl],
+          diagnostic === undefined ? redactions : [...redactions, ...repositoryRedactions(job)],
         credentialValues,
         maxBytes:
           diagnostic === undefined
@@ -135,7 +135,7 @@ export const createCommandRunner = ({
               maxBytes: processOptions.maxBytes ?? MAX_DIAGNOSTIC_STDERR_BYTES,
               stderrRedactions: [
                 ...jobCredentialValues(job),
-                job.repositoryUrl,
+                ...repositoryRedactions(job),
                 ...(processOptions.stderrRedactions ?? []),
               ],
             }
@@ -165,9 +165,8 @@ export const createCommandRunner = ({
           captureStdout: processOptions.captureStdout ?? false,
           captureStderr: true,
           stderrRedactions: [
-            ...readTokenSecretValues(job),
-            job.grantToken,
-            job.repositoryUrl,
+            ...jobCredentialValues(job),
+            ...repositoryRedactions(job),
             ...(processOptions.stderrRedactions ?? []),
           ].filter((value): value is string => value !== undefined && value.length > 0),
           maxBytes: processOptions.maxBytes ?? MAX_DIAGNOSTIC_STDERR_BYTES,

@@ -70,14 +70,17 @@ async function forge(micro = false) {
       const page = Number(url.searchParams.get('page'));
       if (!['pulls/4/commits', 'issues/4/comments', 'pulls/4/reviews'].includes(path))
         return res.end('[]');
-      if (path === 'pulls/4/reviews') res.setHeader('X-Total-Count', '51');
-      else if (page === 1) res.setHeader('Link', '<next>; rel="next"');
+      const reviews = path === 'pulls/4/reviews';
+      if (reviews) {
+        if (page > 2) return res.writeHead(400).end();
+        res.setHeader('X-Total-Count', '100');
+      } else if (page === 1) res.setHeader('Link', '<next>; rel="next"');
       if (path === 'issues/4/comments' && page === 2)
         state.api = state.api === 'change' ? 'drift' : state.api;
       return res.end(
         JSON.stringify(
-          Array.from({ length: page === 1 ? 50 : 1 }, (_, i) => ({
-            id: page === 1 ? i + 1 : 51,
+          Array.from({ length: reviews || page === 1 ? 50 : 1 }, (_, i) => ({
+            id: (page - 1) * 50 + i + 1,
             sha: headSha,
             commit: { message: 'commit ' + page },
             user: { login: 'reader' },
@@ -221,7 +224,7 @@ it('checks private Git access even on a warm cache and refuses redirects', async
   expect(launches).toHaveLength(2);
 });
 
-it('stages the complete paginated Gitea discussion separately from Git', async () => {
+it('stages both pages of reviews using X-Total-Count without Link and reads inline comments unpaginated', async () => {
   const { snapshots, review, observed } = await forge();
   await review();
   expect(observed.args.at(-1)).toMatch(/\/context:ro$/);
@@ -230,7 +233,7 @@ it('stages the complete paginated Gitea discussion separately from Git', async (
   expect(snapshot.pullRequest.title).toBe('Proposal');
   expect(snapshot.commits[50].commit.message).toBe('commit 2');
   expect(snapshot.comments[50].body).toBe('issues/4/comments 2');
-  expect(snapshot.reviews).toHaveLength(51);
+  expect(snapshot.reviews).toHaveLength(100);
   expect(snapshot.reviews[50].comments).toHaveLength(50);
   expect(snapshot.reviews[50].comments[49].body).toBe('inline 50');
   expect(snapshots[0]).not.toContain(token);

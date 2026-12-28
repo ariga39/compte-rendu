@@ -23,8 +23,6 @@ import {
   MAX_AGENT_OUTPUT_BYTES,
   mergedAgentResult,
   parseResult,
-  localShellPermissionRules,
-  shellPermissionRules,
   uniqueSessionIdFrom,
   type RunnerFailureCauseValue,
 } from './opencode-config.js';
@@ -50,6 +48,7 @@ import {
   architectRoundReached,
   markStage,
 } from './architect-disposition.js';
+import type { ScmReviewContext } from './scm-adapter.js';
 import { reviewSkills } from './review-skill.js';
 
 const SUBMIT_REMINDER_BUDGET_MS = 2 * 60 * 1000;
@@ -61,6 +60,7 @@ export interface AgentRunDependencies {
   readonly commands: CommandRunner;
   readonly evidencePath: string;
   readonly mergeBaseSha: string;
+  readonly context: ScmReviewContext;
   readonly serviceBaseUrl: URL;
   readonly modelResource: string;
 }
@@ -186,7 +186,7 @@ export const runSandboxStage = async (
 };
 
 /**
- * Stages the isolated OpenCode configuration and sandbox, runs the GitHub
+ * Stages the isolated OpenCode configuration and sandbox, runs any SCM
  * preflight, then executes the review agent and its one bounded same-session
  * correction. Observations are written to the execution record as they happen
  * so a throw still leaves partial context for archival and attribution.
@@ -198,6 +198,7 @@ export const runAgentStage = async (
     commands,
     evidencePath,
     mergeBaseSha,
+    context,
     serviceBaseUrl,
     modelResource,
   }: AgentRunDependencies,
@@ -217,7 +218,7 @@ export const runAgentStage = async (
     model: routeModelIdentity(route, descriptors).reference,
   }));
   const promptInput = {
-    contextRoot: job.contextRoot,
+    profile: context.promptProfile,
     repositoryName: job.input.repositoryName,
     pullRequestNumber: job.input.pullRequestNumber,
     baseSha: job.input.baseSha,
@@ -243,15 +244,14 @@ export const runAgentStage = async (
     selection: multiSelection,
     descriptors,
     serviceBaseUrl: serviceBaseUrl.toString(),
-    shellPermissionRules:
-      job.input.scm === 'gitea' ? localShellPermissionRules : shellPermissionRules,
+    shellPermissionRules: context.promptProfile.shellPermissionRules,
     reviewerTask: reviewerSystemPrompt(promptInput),
     extraAgents: [
       {
         name: ARCHITECT_AGENT_ID,
         description: 'Pull request architect',
         model: architectRoute,
-        system: architectSystemPrompt(job.contextRoot),
+        system: architectSystemPrompt(context.promptProfile.architectScope),
       },
     ],
   });
@@ -268,9 +268,7 @@ export const runAgentStage = async (
     configRoot,
     modelResource,
     modelTokenFile,
-    ...(job.input.scm === 'gitea'
-      ? { contextRoot: job.contextRoot }
-      : { githubResource: 'api.github.com:443', githubReadToken: job.repositoryReadToken }),
+    ...context.sandboxConfig,
   });
   job.sandbox = sandbox;
   job.sandboxAttempted = true;
@@ -306,20 +304,10 @@ export const runAgentStage = async (
   if (job.abortRequested) {
     return { executionCause };
   }
-  if (job.input.scm !== 'gitea') {
-    const githubPreflight = await sandbox.exec(
-      ['gh', 'api', '--silent', 'installation/repositories'],
-      setupPort,
-      {},
-      { stage: 'sandbox', command: 'github-preflight' },
-    );
-    await job.readToken?.ensureFresh();
-    if (job.deadlineAt <= Date.now()) {
-      return { failure: deadlineFailure(job) };
-    }
-    if (githubPreflight.exitCode !== 0 || githubPreflight.timedOut) {
-      return { failure: { reason: 'agent' } };
-    }
+  if (context.preflight) {
+    const passed = await context.preflight(sandbox, setupPort);
+    if (job.deadlineAt <= Date.now()) return { failure: deadlineFailure(job) };
+    if (!passed) return { failure: { reason: 'agent' } };
   }
   const agentRemaining = remainingExecutionMs(job);
   if (agentRemaining <= 0) {
