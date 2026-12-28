@@ -14,19 +14,17 @@ export const createCoreInfrastructure = (
   env: CoreWorkerEnv,
   dependencies: CoreWorkerDependencies = {},
 ) => {
-  const tokenProvider = createGitHubAppTokenProvider({
-    appId: env.GITHUB_APP_ID,
-    privateKey: env.GITHUB_APP_PRIVATE_KEY,
-    crypto: globalThis.crypto,
-  });
-  const github =
-    dependencies.github ??
-    createGitHubPublicationAdapter({
-      token: tokenProvider.getInstallationToken,
-      getReviewAuthorLogin: tokenProvider.getReviewAuthorLogin,
-      dashboardOrigin: env.DASHBOARD_ORIGIN,
-      checkName: env.GITHUB_CHECK_NAME,
-    });
+  const { tokenProvider, github } =
+    env.SCM_PLATFORM === 'gitea'
+      ? {
+          github: {},
+          tokenProvider: {
+            async getReadInstallationToken(): Promise<never> {
+              throw new Error('GitHub installation tokens are unavailable on Gitea');
+            },
+          },
+        }
+      : githubInfrastructure(env, dependencies);
   const stateStore =
     dependencies.stateStore ??
     createD1ReviewStateStore(
@@ -41,3 +39,20 @@ export const createCoreInfrastructure = (
 
   return { tokenProvider, github, stateStore, log, runner } as const;
 };
+
+function githubInfrastructure(env: CoreWorkerEnv, dependencies: CoreWorkerDependencies) {
+  const tokenProvider = createGitHubAppTokenProvider({
+    appId: env.GITHUB_APP_ID ?? '',
+    privateKey: env.GITHUB_APP_PRIVATE_KEY ?? '',
+    crypto: globalThis.crypto,
+  });
+  const github =
+    dependencies.github ??
+    createGitHubPublicationAdapter({
+      token: tokenProvider.getInstallationToken,
+      getReviewAuthorLogin: tokenProvider.getReviewAuthorLogin,
+      dashboardOrigin: env.DASHBOARD_ORIGIN,
+      checkName: env.GITHUB_CHECK_NAME,
+    });
+  return { tokenProvider, github };
+}

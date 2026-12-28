@@ -9,7 +9,11 @@ import {
   makeCoreRuntimeHost,
   type CoreRuntimeShape,
 } from '../../../../core/src/core-runtime';
-import { handleGitHubWebhookEffect, type WebhookIngressEnv } from '../../../../ingress/src/index';
+import {
+  handleGiteaWebhookEffect,
+  handleGitHubWebhookEffect,
+  type WebhookIngressEnv,
+} from '../../../../ingress/src/index';
 
 export type ApplicationEnv = LoginEnv &
   CoreWorkerEnv &
@@ -201,6 +205,14 @@ export function createApplication(env: ApplicationEnv, dependencies: CoreWorkerD
           Effect.catchDefect(() => Effect.succeed(new Response(null, { status: 503 }))),
         );
       }
+      if (request.method === 'POST' && env.SCM_PLATFORM === 'gitea') {
+        if (path === '/webhooks/gitea')
+          return handleGiteaWebhookEffect(request, env, (intent) =>
+            withCore((core) => core.submitGiteaReview(intent), context),
+          );
+        if (path === '/' || path === '/webhooks/github' || path.startsWith('/api/'))
+          return Effect.succeed(new Response(null, { status: 404 }));
+      }
       if (path === '/' || path === '/webhooks/github') {
         if (request.method === 'POST')
           return handleGitHubWebhookEffect(request, webhookDependencies(context));
@@ -238,7 +250,9 @@ export async function runApplicationScheduled(
     const core = yield* CoreRuntime;
     const [metadata, relay, recoveries] = yield* Effect.all(
       [
-        core.refreshMetadata().pipe(Effect.catchDefect((defect) => Effect.fail(defect))),
+        env.SCM_PLATFORM === 'gitea'
+          ? Effect.void
+          : core.refreshMetadata().pipe(Effect.catchDefect((defect) => Effect.fail(defect))),
         core
           .refreshCatalog(controller.scheduledTime)
           .pipe(Effect.catchDefect((defect) => Effect.fail(defect))),

@@ -1,8 +1,22 @@
 import { createD1ReviewStateStore } from '../apps/core/src/index';
 import { expect, it } from 'vitest';
-import { createApplication } from '../apps/dashboard/src/lib/server/application';
+import {
+  createApplication,
+  type ApplicationEnv,
+} from '../apps/dashboard/src/lib/server/application';
 import { MAX_RUNNER_CALLBACK_BYTES } from '../packages/contracts/src';
 import { SqliteD1Database } from './support/d1-database';
+
+it('passes page GETs through to SvelteKit when Worker bindings are unavailable during prerender', async () => {
+  const application = createApplication(
+    new Proxy({} as ApplicationEnv, {
+      get() {
+        throw new Error('Cannot access cloudflare:workers in a prerenderable route');
+      },
+    }),
+  );
+  expect(await application.handle(new Request('https://reviews.test/'))).toBeNull();
+});
 
 it('serves public data in-process without exposing trusted Core endpoints', async () => {
   const database = new SqliteD1Database();
