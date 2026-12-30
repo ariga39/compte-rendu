@@ -135,7 +135,7 @@ export const DEFAULT_ARCHITECT_ROUND_THRESHOLD = 3;
 export const ArchitectRoundThreshold = Schema.Int.check(Schema.isGreaterThan(0));
 export type ArchitectRoundThreshold = typeof ArchitectRoundThreshold.Type;
 
-export const CommitSha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i));
+export const CommitSha = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i));
 
 export const GitHubSha = CommitSha;
 

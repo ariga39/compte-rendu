@@ -156,6 +156,20 @@ describe('Webhook ingress', () => {
     ]);
   });
 
+  it('delivers both full SHA-256 revisions from a signed pull request', async () => {
+    const worker = createWebhookHarness();
+    const event = structuredClone(payload);
+    const baseSha = 'a'.repeat(64);
+    const headSha = 'b'.repeat(64);
+    event.pull_request.base.sha = baseSha;
+    event.pull_request.head.sha = headSha;
+
+    const response = await worker.fetch(await signedRequest(event));
+
+    expect(response.status).toBe(202);
+    expect(worker.reviews).toMatchObject([{ baseSha, headSha }]);
+  });
+
   it('delivers normalized branch refs when the webhook supplies them', async () => {
     const worker = createWebhookHarness();
 
