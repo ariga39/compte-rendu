@@ -6,6 +6,7 @@ import { prepareCheckout } from './checkout.js';
 import { createCommandRunner } from './execution-commands.js';
 import {
   deadlineFailure,
+  remainingExecutionMs,
   updateJobState as update,
   type ExecutionJob,
   type JobExecutionInput,
@@ -172,6 +173,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       const executionRoutes = directExecution
         ? [multiSelection.reviewers[0]!]
         : dedupedRoutes(multiSelection);
+      const setupSignal = AbortSignal.any([signal, AbortSignal.timeout(remainingExecutionMs(job))]);
       // Phase 2: checkout and merge-base verification.
       update(job, { status: 'running', stage: 'checkout' });
       job.progress?.stage('checkout');
@@ -180,6 +182,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
         commands,
         evidenceRoot,
         job.scm.checkoutSource,
+        setupSignal,
       );
       if (job.abortRequested) return;
       if (job.deadlineAt <= Date.now()) {
@@ -192,10 +195,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       }
       let context;
       try {
-        context = await job.scm.prepareContext(
-          job.checkoutRoot!,
-          AbortSignal.any([signal, AbortSignal.timeout(job.deadlineAt - Date.now())]),
-        );
+        context = await job.scm.prepareContext(job.checkoutRoot!, setupSignal);
       } catch {
         failure = job.deadlineAt <= Date.now() ? deadlineFailure(job) : { reason: 'checkout' };
         return;
@@ -208,7 +208,11 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       }
 
       // Phase 3: issue the job grant and stage its private token file.
-      const grant = await issueJobGrant(job, executionRoutes, grantLifecycle);
+      const grant = await issueJobGrant(job, executionRoutes, grantLifecycle, setupSignal);
+      if (job.deadlineAt <= Date.now()) {
+        failure = deadlineFailure(job);
+        return;
+      }
       if (!grant.ok) {
         failure = { reason: 'agent' };
         return;
@@ -278,6 +282,7 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       deadlineLimit: 'claim',
       processCredentialValues: [],
     };
+    const controller = new AbortController();
     const stopExecution = () => {
       const child = job.child;
       if (child !== undefined) {
@@ -297,7 +302,10 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
           operationalLog.warn('runner.read-token.refresh-failed', { jobId: job.id });
         },
         reachCredentialDeadline: () => {
-          if (Date.now() >= job.deadlineAt) stopExecution();
+          if (Date.now() >= job.deadlineAt) {
+            controller.abort();
+            stopExecution();
+          }
         },
       },
     });
@@ -313,7 +321,6 @@ export const createJobExecutor = (deps: JobExecutorDependencies) => {
       fetch: progressFetch,
       runtime: () => job.sandbox?.metadata.runtime ?? sandboxBackend.kind,
     });
-    const controller = new AbortController();
     handle.setAbortHandler(() => {
       controller.abort();
       job.scm?.lease?.stop();

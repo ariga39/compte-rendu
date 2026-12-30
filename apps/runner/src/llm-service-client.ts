@@ -3,8 +3,10 @@ import {
   ModelUsageSummary,
   ModelRouteDescriptor,
   RUNNER_LLM_CONTROL_TIMEOUT_MS,
+  RUNNER_LLM_ISSUE_TIMEOUT_MS,
 } from '@compte-rendu/contracts';
 import { Schema } from 'effect';
+import { waitForNetworkRetry } from './runner-clock.js';
 import { HostRequestAbortError, runWithHostDeadline } from './host-request.js';
 
 const grantFields = {
@@ -65,6 +67,7 @@ export interface LlmServiceClient {
   readonly issue: (
     job: LlmGrantIdentity,
     routes: readonly string[],
+    signal?: AbortSignal,
   ) => Promise<{
     token: string;
     expiresAt: number;
@@ -81,11 +84,18 @@ const relayPost =
     payload: unknown,
     expectedStatus: number,
     maxBytes = CONTROL_MAX_BYTES,
+    signal?: AbortSignal,
   ): Promise<string> => {
     const origin = options.origin.toString().replace(/\/+$/, '');
     try {
       return await runWithHostDeadline(
-        { timeoutMs: RUNNER_LLM_CONTROL_TIMEOUT_MS },
+        {
+          signal,
+          timeoutMs:
+            path === '/runner-llm/issue-v2'
+              ? RUNNER_LLM_ISSUE_TIMEOUT_MS
+              : RUNNER_LLM_CONTROL_TIMEOUT_MS,
+        },
         async (signal) => {
           const response = await (options.fetch ?? globalThis.fetch)(`${origin}${path}`, {
             method: 'POST',
@@ -110,8 +120,7 @@ const relayPost =
     } catch (error) {
       if (error instanceof HostRequestAbortError && error.reason === 'timeout')
         throw new RelayControlError({ reason: 'timeout' });
-      if (error instanceof RelayControlError) throw error;
-      throw new RelayControlError({ reason: 'transport-error' });
+      throw error;
     }
   };
 
@@ -129,11 +138,25 @@ const issueFailure = (error: unknown): LlmGrantIssueError => {
     : grantUnavailable('transport-error');
 };
 
+const transientGrantFailure = (error: unknown) => {
+  if (error instanceof RelayControlError) return error.reason === 'timeout';
+  const cause = error instanceof Error ? error.cause : undefined;
+  return (
+    typeof cause === 'object' &&
+    cause !== null &&
+    'code' in cause &&
+    (cause.code === 'ECONNRESET' ||
+      cause.code === 'ETIMEDOUT' ||
+      cause.code === 'EAI_AGAIN' ||
+      cause.code === 'UND_ERR_CONNECT_TIMEOUT')
+  );
+};
+
 export const createRelayLlmServiceClient = (
   options: RelayLlmServiceClientOptions,
 ): LlmServiceClient => {
   const post = relayPost(options);
-  const issue = async (job: LlmGrantIdentity, routes: readonly string[]) => {
+  const issue = async (job: LlmGrantIdentity, routes: readonly string[], signal?: AbortSignal) => {
     try {
       const payload = {
         runId: job.runId,
@@ -141,12 +164,24 @@ export const createRelayLlmServiceClient = (
         attempt: job.attempt,
         routes,
       };
-      const body = await post(
-        '/runner-llm/issue-v2',
-        payload,
-        201,
-        CONTROL_MAX_BYTES + routes.length * ISSUE_V2_MAX_BYTES_PER_ROUTE,
-      );
+      // The relay accepts at most one grant per job. A lost success returns
+      // 409 on replay and must go through the existing job-scoped revocation.
+      let body: string;
+      for (let retry = 0; ; retry++) {
+        try {
+          body = await post(
+            '/runner-llm/issue-v2',
+            payload,
+            201,
+            CONTROL_MAX_BYTES + routes.length * ISSUE_V2_MAX_BYTES_PER_ROUTE,
+            signal,
+          );
+          break;
+        } catch (error) {
+          if (!transientGrantFailure(error) || !(await waitForNetworkRetry(retry, signal)))
+            throw error;
+        }
+      }
       const grant = await Schema.decodeUnknownPromise(ProfiledGrant, {
         onExcessProperty: 'error',
       })(body).catch(() => {

@@ -4,7 +4,7 @@ import {
   type FrozenRouteEffort,
   type ModelRouteDescriptor,
   type ModelUsageSummary,
-  RUNNER_LLM_CONTROL_TIMEOUT_MS,
+  RUNNER_LLM_ISSUE_TIMEOUT_MS,
   readBoundedRequestBody,
   ReviewConfiguration,
   ReviewModelSelection,
@@ -107,7 +107,7 @@ export function handleRunnerLlmControl(
     );
     const snapshot =
       efforts.length > 0 ? { routes: [...allowed], efforts } : { routes: [...allowed] };
-    const latestIssueDeadline = now + RUNNER_LLM_CONTROL_TIMEOUT_MS;
+    const latestIssueDeadline = now + RUNNER_LLM_ISSUE_TIMEOUT_MS;
     const reply = yield* Effect.tryPromise(() =>
       env.INFERENCE_RELAY!.issueV2({
         jobId,

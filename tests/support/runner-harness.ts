@@ -709,6 +709,7 @@ export const runAgentScenario = async (scenario: {
   evidenceRoot?: string;
   repositoryReadToken?: string;
   agentProcess?: (options: RunnerProcessOptions) => Promise<RunnerProcessResult>;
+  gitFailure?: (args: readonly string[]) => string | undefined;
   onProcess?: (args: readonly string[], options: RunnerProcessOptions) => void | Promise<void>;
   claimIntervalMs?: number;
   sandboxBackend?: SandboxBackend;
@@ -801,6 +802,8 @@ export const runAgentScenario = async (scenario: {
             },
       process: async (_command, args, options = {}) => {
         await scenario.onProcess?.(args, options);
+        const stderr = _command === 'git' ? scenario.gitFailure?.(args) : undefined;
+        if (stderr) return { exitCode: 128, stderr, stdout: '', timedOut: false, truncated: false };
         if (_command === 'msb') {
           const ok = { exitCode: 0, stdout: '', truncated: false, timedOut: false };
           if (args[0] === 'create') {

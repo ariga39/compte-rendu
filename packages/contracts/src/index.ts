@@ -21,6 +21,7 @@ export const PublicDashboardConfig = Schema.Struct({
 });
 
 export const RUNNER_LLM_CONTROL_TIMEOUT_MS = 5000;
+export const RUNNER_LLM_ISSUE_TIMEOUT_MS = 15_000;
 export const REVIEW_ATTEMPT_BUDGET_MS = 90 * 60 * 1000;
 
 /**

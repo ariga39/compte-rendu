@@ -270,6 +270,111 @@ describe('Runner relay control client', () => {
     expect(JSON.stringify(error)).not.toContain('canary');
   });
 
+  const grantResponse = () =>
+    Response.json(
+      {
+        token: 'job-token',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        descriptors: [{ routeId: 'reviewer-a', profile: 'chat', upstreamModel: 'native' }],
+      },
+      { status: 201 },
+    );
+
+  it('accepts slow issuance within the 15 second grant deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createRelayLlmServiceClient({
+        origin: 'https://relay.example',
+        token: 'relay-token',
+        fetch: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 14_000));
+          return grantResponse();
+        },
+      });
+      const result = expect(
+        client.issue({ runId: 'slow', jobId: 'slow', attempt: 1 }, ['reviewer-a']),
+      ).resolves.toMatchObject({ token: 'job-token' });
+      await vi.advanceTimersByTimeAsync(14_000);
+      await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers interrupted issuance with the same job after a timeout and reset', async () => {
+    vi.useFakeTimers();
+    try {
+      const identity = { runId: 'run-network', jobId: 'job-network', attempt: 2 };
+      const start = Date.now();
+      const client = createRelayLlmServiceClient({
+        origin: 'https://relay.example',
+        token: 'relay-token',
+        fetch: async (_input, init) => {
+          const elapsed = Date.now() - start;
+          if (elapsed < 15_000) return new Promise<Response>(() => undefined);
+          if (elapsed < 21_000)
+            throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+          expect(await new Response(init?.body).json()).toEqual({
+            ...identity,
+            routes: ['reviewer-a'],
+          });
+          return grantResponse();
+        },
+      });
+      const result = expect(client.issue(identity, ['reviewer-a'])).resolves.toMatchObject({
+        token: 'job-token',
+      });
+      await vi.advanceTimersByTimeAsync(24_000);
+      await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops on a grant conflict after losing the first response', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const client = createRelayLlmServiceClient({
+        origin: 'https://relay.example',
+        token: 'relay-token',
+        fetch: async () => {
+          if (Date.now() === start) return new Promise<Response>(() => undefined);
+          return new Response(null, { status: 409 });
+        },
+      });
+      const result = expect(
+        client.issue({ runId: 'lost', jobId: 'lost', attempt: 1 }, ['reviewer-a']),
+      ).rejects.toMatchObject({ reason: 'http-error', status: 409 });
+      await vi.advanceTimersByTimeAsync(18_000);
+      await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels grant backoff before the network recovers', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const client = createRelayLlmServiceClient({
+        origin: 'https://relay.example',
+        token: 'relay-token',
+        fetch: async () => new Promise<Response>(() => undefined),
+      });
+      const pending = client.issue(
+        { runId: 'cancel', jobId: 'cancel', attempt: 1 },
+        ['reviewer-a'],
+        controller.signal,
+      );
+      await vi.advanceTimersByTimeAsync(16_000);
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'LlmGrantIssueError' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('classifies an issue timeout separately from transport and HTTP failures', async () => {
     vi.useFakeTimers();
     try {
@@ -281,7 +386,7 @@ describe('Runner relay control client', () => {
       const pending = client
         .issue({ runId: 'run-timeout', jobId: 'job-timeout', attempt: 1 }, ['reviewer-a'])
         .catch((error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(53_000);
 
       expect(await pending).toMatchObject({
         name: 'LlmGrantIssueError',
