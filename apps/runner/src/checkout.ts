@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { CommitSha } from '@compte-rendu/contracts';
+import { Schema } from 'effect';
 import type { CheckoutSource } from '@compte-rendu/scm/runner';
 import { hostEnvironment } from './scm-environment.js';
 import type { CommandRunner } from './execution-commands.js';
@@ -54,16 +56,19 @@ export const prepareCheckout = async (
   };
   const { repositoryUrl } = source;
   const { baseSha, headSha, pullRequestNumber } = job.input;
-  if (!(await git('init', ['init', '--quiet', '--template=', checkoutPath]))) return undefined;
+  if (baseSha.length !== headSha.length) return undefined;
+  const format = headSha.length === 64 ? 'sha256' : 'sha1';
+  const init = ['init', '--quiet', '--template=', `--object-format=${format}`];
+  if (!(await git('init', [...init, checkoutPath]))) return undefined;
   const cacheRoot = join(instanceRoot, '.git-cache');
-  const cache = join(cacheRoot, createHash('sha256').update(repositoryUrl).digest('hex'));
+  const repositoryKey = createHash('sha256').update(repositoryUrl).digest('hex');
+  const cache = join(cacheRoot, format === 'sha1' ? repositoryKey : `${repositoryKey}-sha256`);
   if (!existsSync(cache)) {
     await mkdir(cacheRoot, { recursive: true, mode: 0o700 });
     // Detached workers can race the first checkout. Publish only a complete repository.
     const staging = await mkdtemp(join(cacheRoot, 'init-'));
     try {
-      if (!(await git('init-cache', ['init', '--bare', '--quiet', '--template=', staging])))
-        return undefined;
+      if (!(await git('init-cache', [...init, '--bare', staging]))) return undefined;
       try {
         await rename(staging, cache);
       } catch (error) {
@@ -168,7 +173,8 @@ export const prepareCheckout = async (
   );
   if (mergeBase.exitCode !== 0 || mergeBase.timedOut || mergeBase.truncated) return undefined;
   const mergeBaseSha = mergeBase.stdout.trim();
-  if (!/^[0-9a-f]{40}$/i.test(mergeBaseSha)) return undefined;
+  if (mergeBaseSha.length !== headSha.length || !Schema.is(CommitSha)(mergeBaseSha))
+    return undefined;
   const removeAskpass = await runTracked(
     job,
     'git',

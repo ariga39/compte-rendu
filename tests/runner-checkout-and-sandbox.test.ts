@@ -1451,7 +1451,7 @@ describe('Runner Job HTTP interface', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
-  it('reuses Git objects across jobs but delivers only the admitted histories', async () => {
+  it.each(['sha1', 'sha256'])('isolates cached %s histories', async (format) => {
     const root = await mkdtemp(join(tmpdir(), 'review-origin-'));
     const source = await mkdtemp(join(root, 'source-'));
     const trace = join(root, 'remote.pack');
@@ -1463,7 +1463,7 @@ describe('Runner Job HTTP interface', () => {
         env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
       }).trim();
     try {
-      git(source, 'init', '-q', '-b', 'main');
+      git(source, 'init', '--object-format=' + format, '-q', '-b', 'main');
       const commit = (name: string) => {
         git(source, 'commit', '-q', '--allow-empty', '-m', name);
         return git(source, 'rev-parse', 'HEAD');
