@@ -26,13 +26,13 @@ export type GrantIssueResult =
 
 /**
  * Issues the job-scoped LLM grant and stages its private token file. An
- * ambiguous response is revoked later by job identity and issuance is never
- * retried for this job; the short grant expiry bounds any lost response.
+ * ambiguous response is revoked later by the original job identity.
  */
 export const issueJobGrant = async (
   job: ExecutionJob,
   routes: readonly string[],
   { llmServiceClient, recordLog }: GrantLifecycle,
+  signal: AbortSignal,
 ): Promise<GrantIssueResult> => {
   if (llmServiceClient === undefined) return { ok: false };
   job.grantIssuanceAttempted = true;
@@ -43,7 +43,7 @@ export const issueJobGrant = async (
   };
   let grant: Awaited<ReturnType<typeof llmServiceClient.issue>>;
   try {
-    grant = await llmServiceClient.issue(grantIdentity, routes);
+    grant = await llmServiceClient.issue(grantIdentity, routes, signal);
   } catch (error) {
     // Keep issuance failures distinguishable without recording the response
     // body, route descriptors or the would-be grant.

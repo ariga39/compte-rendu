@@ -140,6 +140,14 @@ journalctl --user -u <RUNNER_UNIT> --utc --since '<START UTC>' --until '<END UTC
 
 Interpret the boundaries separately:
 
+- During setup, remote Git access checks, remote fetches and model grant
+  requests each allow two retries for recognized transient network failures.
+  Delays are 2 and 5 seconds plus up to 500 ms of jitter, within the existing
+  job deadline. Each Git command retains its two-minute limit. Grant issuance
+  allows 15 seconds per request. Revocation and usage retain five seconds.
+  A replay uses the same job ID. If a successful response was lost, the relay
+  rejects the duplicate with HTTP 409 and Runner revokes by job ID. No retry
+  starts another review or bypasses authorization or revision checks.
 - Checkout command records carry the exit code and bounded, sanitized error
   output on failure. An exit code such as 128 alone does not identify a GitHub,
   authentication, DNS, TLS, disk, or network fault. Check cancellation, timeout,

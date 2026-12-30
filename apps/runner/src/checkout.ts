@@ -9,7 +9,8 @@ import { Schema } from 'effect';
 import type { CheckoutSource } from '@compte-rendu/scm/runner';
 import { hostEnvironment } from './scm-environment.js';
 import type { CommandRunner } from './execution-commands.js';
-import type { ExecutionJob } from './execution-job.js';
+import { waitForNetworkRetry } from './runner-clock.js';
+import { remainingExecutionMs, type ExecutionJob } from './execution-job.js';
 
 const askpassScript =
   '#!/bin/sh\ncase "$1" in *[Uu]sername*) printf %s "$CHECKOUT_USERNAME" ;; *) printf %s "$CHECKOUT_TOKEN" ;; esac\n';
@@ -25,6 +26,7 @@ export const prepareCheckout = async (
   { runTracked }: Pick<CommandRunner, 'runTracked'>,
   instanceRoot: string,
   source: CheckoutSource,
+  signal: AbortSignal,
 ): Promise<string | undefined> => {
   const root = await mkdtemp(join(tmpdir(), 'compte-rendu-review-'));
   job.checkoutRoot = root;
@@ -38,21 +40,37 @@ export const prepareCheckout = async (
     GIT_LFS_SKIP_SMUDGE: '1',
     GIT_TERMINAL_PROMPT: '0',
   };
-  const remoteEnv = {
-    ...env,
-    CHECKOUT_USERNAME: source.username,
-    CHECKOUT_TOKEN: source.token,
-    GIT_ASKPASS: askpassPath,
-  };
-  const git = async (command: string, args: string[], environment: NodeJS.ProcessEnv = env) => {
-    const result = await runTracked(
-      job,
-      'git',
-      !source.followRedirects ? ['-c', 'http.followRedirects=false', ...args] : args,
-      { env: environment },
-      { stage: 'checkout', command },
-    );
-    return result.exitCode === 0 && !result.timedOut;
+  const git = async (command: string, args: string[], remote = false) => {
+    for (let retry = 0; !signal.aborted && remainingExecutionMs(job) > 0; retry++) {
+      const result = await runTracked(
+        job,
+        'git',
+        !source.followRedirects ? ['-c', 'http.followRedirects=false', ...args] : args,
+        {
+          env: remote
+            ? {
+                ...env,
+                CHECKOUT_USERNAME: source.username,
+                CHECKOUT_TOKEN: source.token,
+                GIT_ASKPASS: askpassPath,
+              }
+            : env,
+        },
+        { stage: 'checkout', command },
+      );
+      if (result.timedOut) return false;
+      if (result.exitCode === 0) return true;
+      if (
+        !remote ||
+        result.exitCode !== 128 ||
+        !/TLS connection was non-properly terminated|Connection reset by peer|Could not resolve host:|Failed to connect to .*Connection timed out/i.test(
+          result.stderr ?? '',
+        ) ||
+        !(await waitForNetworkRetry(retry, signal))
+      )
+        return false;
+    }
+    return false;
   };
   const { repositoryUrl } = source;
   const { baseSha, headSha, pullRequestNumber } = job.input;
@@ -98,15 +116,9 @@ export const prepareCheckout = async (
     `+${headSha}:${refs}/review-head`,
   ];
   // A SHA-only fetch can skip the transport entirely on a warm cache.
-  if (!(await git('verify-access', ['ls-remote', '--exit-code', repositoryUrl, 'HEAD'], remoteEnv)))
+  if (!(await git('verify-access', ['ls-remote', '--exit-code', repositoryUrl, 'HEAD'], true)))
     return undefined;
-  if (
-    !(await git(
-      'fetch',
-      fetch(cache, repositoryUrl, `refs/reviews/${pullRequestNumber}`),
-      remoteEnv,
-    ))
-  )
+  if (!(await git('fetch', fetch(cache, repositoryUrl, `refs/reviews/${pullRequestNumber}`), true)))
     return undefined;
 
   // Transfer only reachable objects. Never mount the cache or share its object store.

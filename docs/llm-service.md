@@ -199,7 +199,11 @@ startup so a half-upgraded unit cannot issue legacy grants. The descriptor
 selects a bundled adapter, carries the frozen `upstreamModel` and effort
 controls, and can specify context and output limits plus the OpenCode-supported
 model description. All models use the existing sandbox inference hostname and job
-credential. Issuance is attempted once. An unavailable v2 endpoint or a
+credential. The relay issues at most one grant per job. After a timeout or a
+recognized transient transport failure, Runner may retry the request twice
+with the same job ID, attempt and frozen routes. If the first request succeeded
+but its response was lost, the relay rejects the duplicate with HTTP 409.
+Runner then fails the job and revokes by job ID. An unavailable v2 endpoint or a
 descriptor set that differs from the frozen selection fails the job and triggers
 grant cleanup. A failed issuance records a fixed `grant` Runner diagnostic. An
 invalid body on a successful response, including a descriptor-set mismatch, is

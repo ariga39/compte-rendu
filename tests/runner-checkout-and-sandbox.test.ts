@@ -657,6 +657,40 @@ describe('Runner Job HTTP interface', () => {
       sandbox: { cleanup: 'destroyed' },
     });
   });
+  it.each(['ls-remote', 'fetch'])(
+    'recovers from a Git transport interruption during %s',
+    async (command) => {
+      let offline = true;
+      const { terminal } = await runAgentScenario({
+        runId: 'run-transient-' + command,
+        output: finalMarkdownJsonl(),
+        gitFailure: (args) => {
+          if (!offline || !args.includes(command)) return;
+          offline = false;
+          return "fatal: unable to access 'https://github.com/acme/reviewed.git/': GnuTLS, handshake failed: The TLS connection was non-properly terminated.";
+        },
+      });
+      expect(terminal.status).toBe('succeeded');
+    },
+  );
+
+  it.each(['Authentication failed', 'SSL certificate problem: certificate has expired'])(
+    'fails closed on a Git rejection even if the next connection would succeed (%s)',
+    async (reason) => {
+      let rejected = true;
+      const { terminal } = await runAgentScenario({
+        runId: 'run-git-rejected',
+        output: finalMarkdownJsonl(),
+        gitFailure: (args) => {
+          if (!rejected || !args.includes('ls-remote')) return;
+          rejected = false;
+          return 'fatal: ' + reason;
+        },
+      });
+      expect(terminal).toMatchObject({ status: 'failed', failure: { reason: 'checkout' } });
+    },
+  );
+
   it('retains sanitized checkout failure diagnostics without exposing credentials', async () => {
     const events: unknown[] = [];
     const repositoryUrl = 'https://github.com/acme/reviewed.git';
