@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   authenticateBasic,
   createAuthRateLimiter,
+  createRequestRateLimiter,
   parseBasicCredentials,
 } from '../apps/standalone/src/app-auth';
 import {
@@ -239,5 +240,82 @@ describe('standalone Basic scrypt auth and rate limit', () => {
     for (let attempt = 0; attempt < 3; attempt++) limiter.recordFailure('ip');
     now += 10_000;
     expect(limiter.check('ip')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+  });
+
+  it('bounds request windows, expires stale entries and keeps live known keys under churn', () => {
+    let now = 0;
+    const limiter = createRequestRateLimiter({
+      maxRequests: 2,
+      windowMs: 10_000,
+      maxKeys: 2,
+      now: () => now,
+    });
+    expect(limiter.consume('a')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    expect(limiter.consume('a')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    expect(limiter.consume('a')).toEqual({ allowed: false, retryAfterSeconds: 10 });
+    now = 1_000;
+    expect(limiter.consume('b')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    now = 2_000;
+    expect(limiter.consume('c')).toEqual({ allowed: false, retryAfterSeconds: 8 });
+    for (let index = 0; index < 100; index++) {
+      expect(limiter.consume('churn-' + index)).toEqual({
+        allowed: false,
+        retryAfterSeconds: 8,
+      });
+    }
+    now = 5_000;
+    expect(limiter.consume('a')).toEqual({ allowed: false, retryAfterSeconds: 5 });
+    expect(limiter.consume('b')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    expect(limiter.consume('c')).toEqual({ allowed: false, retryAfterSeconds: 5 });
+    now = 10_000;
+    expect(limiter.consume('c')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    expect(limiter.consume('a')).toEqual({ allowed: false, retryAfterSeconds: 1 });
+    now = 11_000;
+    expect(limiter.consume('a')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+  });
+
+  it('bounds Basic failure windows, expires stale entries and keeps live known keys under churn', () => {
+    let now = 0;
+    const limiter = createAuthRateLimiter({
+      maxFailures: 2,
+      windowMs: 10_000,
+      maxKeys: 2,
+      now: () => now,
+    });
+    expect(limiter.check('a')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    limiter.recordFailure('a');
+    limiter.recordFailure('a');
+    now = 1_000;
+    expect(limiter.check('b')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    limiter.recordFailure('b');
+    limiter.recordFailure('b');
+    now = 2_000;
+    expect(limiter.check('c')).toEqual({ allowed: false, retryAfterSeconds: 8 });
+    for (let index = 0; index < 100; index++) limiter.recordFailure('churn-' + index);
+    expect(limiter.check('a')).toEqual({ allowed: false, retryAfterSeconds: 8 });
+    expect(limiter.check('b')).toEqual({ allowed: false, retryAfterSeconds: 9 });
+    now = 5_000;
+    expect(limiter.check('c')).toEqual({ allowed: false, retryAfterSeconds: 5 });
+    expect(limiter.check('a')).toEqual({ allowed: false, retryAfterSeconds: 5 });
+    expect(limiter.check('b')).toEqual({ allowed: false, retryAfterSeconds: 6 });
+    now = 10_000;
+    expect(limiter.check('c')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    expect(limiter.check('a')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    limiter.recordFailure('c');
+    expect(limiter.check('a')).toEqual({ allowed: false, retryAfterSeconds: 1 });
+    now = 11_000;
+    expect(limiter.check('a')).toEqual({ allowed: true, retryAfterSeconds: 0 });
+  });
+
+  it('enforces a default hard bound of 4096 retained rate-limit keys', () => {
+    const limiter = createRequestRateLimiter({
+      maxRequests: 1,
+      windowMs: 1_000,
+      now: () => 0,
+    });
+    for (let index = 0; index < 4_096; index++) {
+      expect(limiter.consume('key-' + index)).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    }
+    expect(limiter.consume('overflow')).toEqual({ allowed: false, retryAfterSeconds: 1 });
   });
 });
