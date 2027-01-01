@@ -596,10 +596,23 @@ Each deployment can store one desired concurrency in Core D1
 (`review_configuration.runner_concurrency`). Edit it in **Dashboard Settings →
 Runner concurrency**, or through the authenticated operator API described in
 [review configuration](review-configuration.md#operator-api). The value is any
-positive safe integer. There is no product-enforced concurrency cap or local
-maximum setting; size each host for
-the value you set, and Core delivers the stored value to every Runner attached
-to the deployment.
+positive safe integer. Core delivers the stored value to every Runner attached
+to the deployment. Size each host for the value you set.
+
+On a shared host, optionally set both `RUNNER_MEMORY_RESERVE_MIB` and
+`RUNNER_MEMORY_PER_JOB_MIB` to positive integer MiB values in the Runner
+environment. Leave both unset to use only the desired concurrency. For example,
+a 4096 MiB reserve and a 2048 MiB allowance per job permit up to three active
+jobs at 10 GiB available, subject to the dashboard limit. Below 6 GiB the
+Runner stops taking new work and continues probing until memory recovers.
+
+The authenticated maintenance response reports `memorySlots` when enabled.
+It is the total local limit before applying dashboard concurrency, calculated
+by subtracting the reserve from Node's `process.availableMemory()`, dividing
+by the per-job allowance and rounding down to a minimum of zero. Current
+memory use already reduces availability. This conservative limit applies
+independently to each listener and cannot guarantee a host-wide reservation.
+It never cancels active jobs, abandons pending claims or resizes VMs.
 
 Every `POST /runner-claim` 200 and 204 response carries the value in
 `x-compte-rendu-concurrency`. When the Runner has no free slot, it reads the

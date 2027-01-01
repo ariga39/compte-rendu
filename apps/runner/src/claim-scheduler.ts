@@ -42,6 +42,7 @@ export interface ClaimSchedulerDependencies {
   readonly callbackToken?: string | undefined;
   readonly modelConfig?: unknown;
   readonly concurrency: () => number;
+  readonly memorySlots: (() => number) | undefined;
   /** Applies a deployment value, or null for the Runner startup fallback. */
   readonly applyConcurrency: (value: number | null) => void;
   readonly admit: (input: JobExecutionInput, claimed: boolean) => Promise<Response>;
@@ -114,7 +115,11 @@ export const createClaimScheduler = (deps: ClaimSchedulerDependencies): ClaimSch
     for (const stop of stopsDuringClaim.values()) clearTimeout(stop.timer);
     stopsDuringClaim.clear();
   };
-  const hasCapacity = () => deps.registry.hasCapacity(deps.concurrency(), claiming);
+  const hasCapacity = () =>
+    deps.registry.hasCapacity(
+      Math.min(deps.concurrency(), deps.memorySlots?.() ?? Infinity),
+      claiming,
+    );
   const prerequisitesReady = () =>
     deps.claimUrl !== undefined &&
     deps.claimUrl.length > 0 &&
