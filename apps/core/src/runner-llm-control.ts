@@ -8,6 +8,7 @@ import {
   readBoundedRequestBody,
   ReviewConfiguration,
   ReviewModelSelection,
+  verifyBearerToken,
 } from '@compte-rendu/contracts';
 import type { CoreWorkerEnv } from './core-worker';
 
@@ -52,10 +53,12 @@ export function handleRunnerLlmControl(
   if (!isIssue && !['/runner-llm/usage', '/runner-llm/revoke'].includes(path))
     return Effect.succeed(new Response(null, { status: 404 }));
   if (request.method !== 'POST') return Effect.succeed(new Response(null, { status: 405 }));
-  if (!callbackToken || request.headers.get('authorization') !== 'Bearer ' + callbackToken)
-    return Effect.succeed(new Response(null, { status: 401 }));
-  if (!env.INFERENCE_RELAY) return Effect.succeed(new Response(null, { status: 503 }));
   return Effect.gen(function* () {
+    const authorized = yield* Effect.promise(() =>
+      verifyBearerToken(request.headers.get('authorization'), callbackToken),
+    );
+    if (!authorized) return new Response(null, { status: 401 });
+    if (!env.INFERENCE_RELAY) return new Response(null, { status: 503 });
     const payload = yield* Effect.tryPromise(() => readBoundedRequestBody(request, 16 * 1024));
     if (payload.kind !== 'ok') return new Response(null, { status: 413 });
     const body = payload.text;

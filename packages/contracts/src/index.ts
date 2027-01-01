@@ -1,3 +1,4 @@
+export { verifyBearerToken } from './bearer-token.ts';
 export { canonicalDashboardOrigin } from './dashboard-origin.ts';
 export {
   readBoundedBody,
