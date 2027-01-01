@@ -44,7 +44,7 @@ services:
     networks:
       app-net:
         aliases:
-          - gitea.internal
+          - ${GITEA_DOMAIN:-gitea.internal}
     ports:
       - '${GITEA_BIND_ADDRESS:-127.0.0.1}:${GITEA_HOST_PORT:-3000}:3000'
 

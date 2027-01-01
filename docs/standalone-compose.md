@@ -99,7 +99,7 @@ The app and relay read secret files with `readFileSync('/run/secrets/' + NAME,
 'utf8').trim()`. Do not export their contents as environment variables.
 
 - `app-tls.crt` and `app-tls.key`: the app's HTTPS server certificate and key.
-  The certificate must cover the host name in `DASHBOARD_ORIGIN` and be trusted
+  The certificate SAN must cover `DASHBOARD_HOSTNAME` and it must be trusted
   by browsers, Gitea, and the Runner host. The app receives them read-only as
   `/run/secrets/tls.crt` and `/run/secrets/tls.key`.
 - `relay-tls.crt` and `relay-tls.key`: the relay's own HTTPS certificate and key,
@@ -108,10 +108,10 @@ The app and relay read secret files with `readFileSync('/run/secrets/' + NAME,
   `/run/secrets/tls.key`. Do not share the app and relay TLS key material.
   Do not put a passphrase on either key.
 - Optional fresh Gitea overlay: `gitea-tls.crt` and `gitea-tls.key` (a native
-  HTTPS certificate covering `GITEA_PUBLIC_URL`'s hostname and signed by a CA
-  your clients trust, such as `lan-ca.crt`), plus `gitea-secret-key` (a
-  high-entropy Gitea secret key file). The overlay reads the secret key from
-  that file at startup; it is not stored in an environment file.
+  HTTPS certificate whose SAN covers `GITEA_DOMAIN`, signed by a CA your clients
+  trust, such as `lan-ca.crt`), plus `gitea-secret-key` (a high-entropy Gitea
+  secret key file). The overlay reads the secret key from that file at startup;
+  it is not stored in an environment file.
 - `lan-ca.crt`: the private CA that signs Gitea, Runner, or other LAN endpoints
   the app calls. Node loads it through `NODE_EXTRA_CA_CERTS=/run/secrets/lan-ca.crt`.
   The optional fresh Gitea overlay also mounts it and sets `SSL_CERT_FILE` so
@@ -129,7 +129,7 @@ The app and relay read secret files with `readFileSync('/run/secrets/' + NAME,
 - `RUNNER_CALLBACK_TOKEN`: shared bearer token for Runner claim, callback,
   progress, evidence, and LLM control routes. Keep it identical to the Runner.
 - `RUNNER_AUTH_TOKEN`: bearer token for the app's authenticated Runner
-  maintenance/cancellation client. Keep it identical to the Runner.
+  job-cancellation client. Keep it identical to the Runner.
 - `RELAY_CONTROL_TOKEN`: high-entropy token shared only by the app and relay
   internal control HTTP listener.
 - `AI_GATEWAY_RUN_TOKEN`: Cloudflare AI Gateway Run token used by the relay.
@@ -164,18 +164,28 @@ checkout, replace every placeholder, and keep it unreadable by other users.
 Required values include:
 
 - `SECRETS_DIR`: absolute path to the secret directory above.
-- `DASHBOARD_ORIGIN` and `INFERENCE_ORIGIN`: canonical HTTPS origins with no
-  path, query, or credentials. They must match the certificate SANs and the
-  strict Host/SNI checks. Include `:8443` in `DASHBOARD_ORIGIN` when publishing
-  the dashboard on host port 8443; the default `INFERENCE_HOST_PORT=443` keeps
-  the inference origin usable by the Runner's `/v1` model URL rule.
-- `DASHBOARD_HOSTNAME`: the bare hostname from `DASHBOARD_ORIGIN` (no scheme or
-  port). Compose also gives the app this name as a network alias on `app-net`,
-  so a fresh overlay Gitea can reach the dashboard webhook inside Docker without
-  relying on host or private DNS.
+- `DASHBOARD_HOST_PORT`, `DASHBOARD_HOSTNAME`, and `DASHBOARD_ORIGIN`: the
+  published dashboard HTTPS port, the bare hostname matching the app
+  certificate SAN, and the canonical HTTPS origin (no path, query, or
+  credentials). Include `:DASHBOARD_HOST_PORT` in `DASHBOARD_ORIGIN` when the
+  port is not 443. Existing-Gitea deployments may choose another host port,
+  but the fresh Gitea overlay requires `DASHBOARD_HOST_PORT=8443` and
+  `DASHBOARD_ORIGIN=https://<DASHBOARD_HOSTNAME>:8443` because Gitea reaches
+  the webhook through the Docker-internal alias on app port 8443. Compose
+  gives the app this hostname as a network alias on `app-net`, so the fresh
+  overlay avoids host or private DNS for the webhook. The app TLS certificate
+  SAN must cover `DASHBOARD_HOSTNAME`; the origin must pass strict Host/SNI.
+- `INFERENCE_HOST_PORT` and `INFERENCE_ORIGIN`: the inference listener must be
+  reachable on host port `443` (`INFERENCE_HOST_PORT=443`) at
+  `INFERENCE_ORIGIN=https://<INFERENCE_FQDN>`. The Runner only accepts the
+  managed model base URL `https://<INFERENCE_FQDN>/v1` on port 443; do not
+  publish the relay on an arbitrary host port. The relay TLS certificate SAN
+  must cover `<INFERENCE_FQDN>`.
 - `GITEA_BASE_URL`, `GITEA_PUBLIC_URL`, and `GITEA_ALLOWED_REPOSITORY_IDS`.
   `GITEA_ALLOWED_REPOSITORY_IDS` is a numeric JSON array; only those repository
-  IDs are admitted.
+  IDs are admitted. Both URLs are HTTPS for the app and Runner; for the fresh
+  overlay use `https://<GITEA_DOMAIN>:3000` with `GITEA_HOST_PORT=3000` and
+  keep `GITEA_DOMAIN` equal to the `gitea-tls.crt` SAN.
 - `RUNNER_ORIGIN`: the HTTPS origin of the host Runner's mutually authenticated
   job-cancellation service, reachable from the app container. It is not used
   for Runner callbacks/claims or local maintenance. Subscribe the certificate
@@ -214,11 +224,14 @@ owner matches UID `10001` (app) or `10002` (relay) and its mode is `0700`.
 
 The app and relay expose only published HTTPS listeners to the host; choose
 `DASHBOARD_BIND_ADDRESS` and `INFERENCE_BIND_ADDRESS` for the network interface
-you want to serve. If both origins use the same host IP and default port 443,
-publish them on different host IPs or give the dashboard a non-443 origin and
-port, as in the example. Make sure the Runner host can resolve and reach the
-dashboard and inference hostnames on port 443 for the model URL, and that Gitea
-can reach the dashboard webhook URL.
+you want to serve. `INFERENCE_HOST_PORT` must be `443` because the Runner only
+accepts `https://<INFERENCE_FQDN>/v1` on port 443. For existing Gitea, the
+dashboard may use another host port when `DASHBOARD_ORIGIN` matches; if the
+dashboard and inference share a host IP and need port 443, use separate bind
+IPs or a non-443 dashboard port for existing Gitea. The fresh overlay requires
+`DASHBOARD_HOST_PORT=8443` and `:8443` in `DASHBOARD_ORIGIN`, as described
+below. Make sure the Runner host can resolve and reach the dashboard and
+inference hostnames, and that Gitea can reach the dashboard webhook URL.
 
 Restrict host access with the host firewall: allow the dashboard origin only
 from operator networks and Gitea, allow the inference origin only from Runner
@@ -239,25 +252,34 @@ docker compose --env-file <PRIVATE_ENV_FILE> \
 ```
 
 Supply the overlay secret files described above: `gitea-tls.crt/key` (SAN for
-the Gitea hostname, signed by a CA trusted by clients) and `gitea-secret-key`.
-Set `GITEA_DOMAIN=gitea.internal`, `GITEA_PUBLIC_URL=https://gitea.internal:3000`,
-`GITEA_BASE_URL=https://gitea.internal:3000` for the app, and
-`DASHBOARD_HOSTNAME` to the bare dashboard hostname from `DASHBOARD_ORIGIN`.
-The app joins `app-net` with a network alias equal to `DASHBOARD_HOSTNAME`;
-therefore Gitea resolves the webhook host directly to the app container inside
-Docker, and the webhook URL is simply
-`<DASHBOARD_ORIGIN>/webhooks/gitea`. Do not use an external/private DNS name
-for the dashboard alias that the Gitea container cannot resolve, and keep
-`GITEA__webhook__ALLOWED_HOST_LIST` scoped to that same `DASHBOARD_HOSTNAME`.
-The overlay enables Gitea's native HTTPS listener on container port 3000 (never
-plain HTTP), disables registration, SSH, LFS, packages, and Actions, mounts
-`lan-ca.crt` as Gitea's trusted CA (`SSL_CERT_FILE`), and reads its secret key
-from the mounted file. It stores data in `gitea-data`, configuration in
-`gitea-config`, and publishes HTTPS only on the configured host bind address
-(default `127.0.0.1:3000`). Add the Gitea hostname to your hosts/DNS and trust
-the certificate CA on browser/Runner hosts; the app already trusts `lan-ca.crt`.
-On the host Runner, use the same HTTPS `GITEA_BASE_URL=https://gitea.internal:3000`
-and set `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` to `lan-ca.crt` on the host.
+`GITEA_DOMAIN`, signed by a CA trusted by clients) and `gitea-secret-key`.
+For the overlay, use these fixed internal URLs and ports:
+
+- `DASHBOARD_HOST_PORT=8443`, `DASHBOARD_ORIGIN=https://<DASHBOARD_HOSTNAME>:8443`
+  and the matching `DASHBOARD_HOSTNAME` (also in the app certificate SAN).
+- `GITEA_DOMAIN=<GITEA_DOMAIN>` (matching the Gitea certificate SAN; defaults to
+  `gitea.internal`), `GITEA_HOST_PORT=3000`,
+  `GITEA_PUBLIC_URL=https://<GITEA_DOMAIN>:3000`, and
+  `GITEA_BASE_URL=https://<GITEA_DOMAIN>:3000`.
+
+The app joins `app-net` with a network alias equal to `DASHBOARD_HOSTNAME`, and
+the Gitea overlay joins `app-net` with a network alias equal to `GITEA_DOMAIN`.
+Therefore Gitea resolves the webhook host directly to the app container inside
+Docker, and the webhook URL is
+`https://<DASHBOARD_HOSTNAME>:8443/webhooks/gitea`. Do not use an
+external/private DNS name for the dashboard alias that the Gitea container
+cannot resolve, and keep `GITEA__webhook__ALLOWED_HOST_LIST` scoped to that
+same `DASHBOARD_HOSTNAME`. The overlay enables Gitea's native HTTPS listener on
+container port 3000 (never plain HTTP), disables registration, SSH, LFS,
+packages, and Actions, mounts `lan-ca.crt` as Gitea's trusted CA
+(`SSL_CERT_FILE`), and reads its secret key from the mounted file. It stores
+data in `gitea-data`, configuration in `gitea-config`, and publishes HTTPS only
+on the configured host bind address (default `127.0.0.1:3000`). Add the Gitea
+hostname to your hosts/DNS and trust the certificate CA on browser/Runner
+hosts; the app already trusts `lan-ca.crt`. On the host Runner, use the same
+HTTPS `GITEA_BASE_URL=https://<GITEA_DOMAIN>:3000` (and `GITEA_HOST_PORT=3000`
+on the host mapping) with `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` set to
+`lan-ca.crt`.
 
 Registration is disabled, so create the first administrator from the Gitea CLI
 inside the running overlay container before signing in (use a placeholder
@@ -274,8 +296,8 @@ docker compose --env-file <PRIVATE_ENV_FILE> \
 
 Then sign in to the Gitea HTTPS URL, create a bot account and token with
 repository write access, and add a pull-request webhook to
-`<DASHBOARD_ORIGIN>/webhooks/gitea` with `X-Gitea-Signature` using
-`WEBHOOK_SECRET`. If you need a durable evaluation instance instead of a
+`https://<DASHBOARD_HOSTNAME>:8443/webhooks/gitea` with `X-Gitea-Signature`
+using `WEBHOOK_SECRET`. If you need a durable evaluation instance instead of a
 disposable one, use an existing HTTPS Gitea and the default compose file.
 
 ## Configure the Runner host
@@ -293,7 +315,7 @@ RUNNER_CALLBACK_URL=https://<DASHBOARD_HOST>:<DASHBOARD_PORT>/runner-callback
 RUNNER_CALLBACK_TOKEN=<same value as the app secret>
 RUNNER_AUTH_TOKEN=<same value as the app secret>
 REVIEW_MODEL_CONFIG={"baseUrl":"https://<INFERENCE_HOST>/v1"}
-GITEA_BASE_URL=<https://GITEA_FQDN, or https://gitea.internal:3000 for the fresh overlay>
+GITEA_BASE_URL=<https://GITEA_FQDN, or https://<GITEA_DOMAIN>:3000 for the fresh overlay>
 GITEA_READ_USERNAME=<read-only Gitea account>
 GITEA_READ_TOKEN=<read-only Gitea token>
 NODE_EXTRA_CA_CERTS=<host path to lan-ca.crt>
@@ -307,8 +329,10 @@ lan-ca.crt>`, and the private inference IPv4 policy described in the
 for a pilot host; do not change existing production deployments for it. If
 the Runner host must reach the app through a Docker bridge gateway, use a
 reachable host address/hostname and include it in the TLS certificate SANs; do
-not weaken certificate verification. `GITEA_BASE_URL` must be HTTPS outside
-loopback for the Runner and the app; plain HTTP is not supported.
+not weaken certificate verification. `REVIEW_MODEL_CONFIG` must use the HTTPS
+FQDN on port 443 with `/v1`; `INFERENCE_HOST_PORT` must therefore be 443.
+`GITEA_BASE_URL` must be HTTPS outside loopback for the Runner and the app;
+plain HTTP is not supported.
 
 ## Verify and operate
 
@@ -330,19 +354,23 @@ loopback for the Runner and the app; plain HTTP is not supported.
    docker compose --env-file <PRIVATE_ENV_FILE> exec -T relay id
    ```
 
-3. Verify HTTPS with strict SNI and Host checks from a host that trusts
-   `lan-ca.crt`:
+3. Verify HTTPS with CA validation, strict SNI/Host checks, and the expected
+   HTTP statuses from a host that trusts `lan-ca.crt`. Do not use `curl --fail`
+   for these expected 401/404/421 responses because `--fail` exits 22:
 
    ```sh
-   curl --fail --silent --show-error --cacert <LAN_CA_PATH> \
-     https://<DASHBOARD_FQDN>:<DASHBOARD_PORT>/api/session
-   curl --fail --silent --show-error --cacert <LAN_CA_PATH> \
-     https://<INFERENCE_FQDN>/v1/does-not-exist
+   test "$(curl --silent --show-error --cacert <LAN_CA_PATH> --output /dev/null \
+     --write-out '%{http_code}' https://<DASHBOARD_HOSTNAME>:<DASHBOARD_HOST_PORT>/api/session)" = "401"
+   test "$(curl --silent --show-error --cacert <LAN_CA_PATH> --output /dev/null \
+     --write-out '%{http_code}' https://<INFERENCE_FQDN>/v1/does-not-exist)" = "404"
+   test "$(curl --silent --show-error --cacert <LAN_CA_PATH> --output /dev/null \
+     --header 'Host: <WRONG_HOST>' --write-out '%{http_code}' \
+     https://<DASHBOARD_HOSTNAME>:<DASHBOARD_HOST_PORT>/api/session)" = "421"
    ```
 
-   Requests with another Host header or another SNI name must be rejected.
-   Confirm `docker compose ... port relay 8080` returns nothing: control HTTP
-   is reachable only from the internal `control` network. Check logs with
+   Requests with another SNI name must also be rejected during TLS. Confirm
+   `docker compose ... port relay 8080` returns nothing: control HTTP is
+   reachable only from the internal `control` network. Check logs with
    `docker compose --env-file <PRIVATE_ENV_FILE> logs -f app relay`.
 
 4. Configure the Gitea webhook at

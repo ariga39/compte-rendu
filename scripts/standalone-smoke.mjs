@@ -42,7 +42,7 @@ const smokePassword = randomBytes(16).toString('hex');
 const login = 'smoke';
 const dashboardHost = 'dashboard.smoke.test';
 const inferenceHost = 'inference.smoke.test';
-const giteaHost = 'gitea.internal';
+const giteaHost = 'forge.smoke.test';
 const dashboardOrigin = `https://${dashboardHost}:8443`;
 const inferenceOrigin = `https://${inferenceHost}`;
 const relayControlUrl = 'http://172.29.51.3:8080';
@@ -331,6 +331,11 @@ try {
     (fullRendered.services.app.networks['app-net']?.aliases ?? []).includes(dashboardHost),
     'app network alias matches the dashboard hostname',
   );
+  assert.equal(fullRendered.services.gitea.environment.GITEA__server__DOMAIN, giteaHost);
+  assert.ok(
+    (fullRendered.services.gitea.networks['app-net']?.aliases ?? []).includes(giteaHost),
+    'Gitea network alias matches GITEA_DOMAIN',
+  );
   assert.equal(fullRendered.services.gitea.environment.GITEA__server__PROTOCOL, 'https');
   assert.equal(
     fullRendered.services.gitea.environment.GITEA__server__ROOT_URL,
@@ -561,7 +566,7 @@ try {
         assert.match(output, /PROTOCOL = https/);
         assert.match(output, /CERT_FILE = \/run\/secrets\/tls\.crt/);
         assert.match(output, /KEY_FILE = \/run\/secrets\/tls\.key/);
-        assert.match(output, /ALLOWED_HOST_LIST = dashboard\.smoke\.test/);
+        assert.ok(output.includes(`ALLOWED_HOST_LIST = ${dashboardHost}`));
         assert.ok(output.includes(`SECRET_KEY = ${giteaSecretKey}`));
         return true;
       },
@@ -720,6 +725,65 @@ try {
     assert.ok(
       !containers.relay.HostConfig.PortBindings ||
         Object.keys(containers.relay.HostConfig.PortBindings).length === 0,
+    );
+
+    const appDataEndpoint = Object.values(containers.app.NetworkSettings.Networks).find(
+      (endpoint) => endpoint.IPAddress !== '172.29.51.2',
+    );
+    assert.ok(appDataEndpoint);
+    const appDataNetwork = JSON.parse(
+      run('docker', ['network', 'inspect', appDataEndpoint.NetworkID], {
+        label: 'docker network inspect',
+      }),
+    )[0];
+    const webhookProbe = spawnSync(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '--network',
+        appDataNetwork.Name,
+        '-e',
+        `SMOKE_CA=${Buffer.from(lanCa.cert).toString('base64')}`,
+        '-e',
+        `SMOKE_HOST=${dashboardHost}`,
+        '--entrypoint',
+        'node',
+        appImage,
+        '--input-type=module',
+        '-e',
+        `import assert from 'node:assert/strict';
+        import https from 'node:https';
+        const host = process.env.SMOKE_HOST;
+        const ca = Buffer.from(process.env.SMOKE_CA, 'base64');
+        const body = '{}';
+        const result = await new Promise((resolve) => {
+          let settled = false;
+          const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
+          const req = https.request({
+            host, port: 8443, path: '/webhooks/gitea', method: 'POST',
+            servername: host, ca,
+            headers: {
+              host: host + ':8443',
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+              'x-gitea-event': 'pull_request',
+              'x-gitea-delivery': 'smoke-invalid-signature',
+              'x-gitea-signature': '0'.repeat(64),
+              connection: 'close',
+            },
+          }, (res) => { res.resume(); res.on('end', () => finish({ status: res.statusCode })); });
+          req.on('error', (error) => finish({ error }));
+          req.end(body);
+        });
+        assert.equal(result.status, 400, JSON.stringify(result));`,
+      ],
+      { cwd: root, env: composeEnv(), encoding: 'utf8' },
+    );
+    assert.equal(
+      webhookProbe.status,
+      0,
+      `webhook alias denial failed: ${webhookProbe.stderr || webhookProbe.stdout}`,
     );
 
     const relayEndpoint = Object.values(containers.relay.NetworkSettings.Networks).find(
