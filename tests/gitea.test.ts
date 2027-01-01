@@ -704,6 +704,59 @@ it('fails closed when Access signing keys are unavailable', async () => {
   expect(response.status).toBe(401);
   expect(response.headers.get('cache-control')).toBe('no-store');
 });
+
+it('uses an injected reader login for private pages and API reads', async () => {
+  const { env } = fixture(access);
+  let logins = 0;
+  const app = createApplication(env, {
+    accessKey: async () => keys.publicKey,
+    readerLogin: async (request) => {
+      logins++;
+      if (logins === 1) expect(request.url).toBe(access.DASHBOARD_ORIGIN + '/api/session');
+      return 'local-reader';
+    },
+  });
+  const session = await app.fetch(new Request(access.DASHBOARD_ORIGIN + '/api/session'));
+  expect(session.status).toBe(200);
+  expect(session.headers.get('cache-control')).toBe('no-store');
+  expect(await session.json()).toEqual({
+    signedIn: true,
+    account: { login: 'local-reader' },
+    operator: false,
+  });
+  expect(logins).toBe(1);
+
+  expect(await app.handle(new Request(access.DASHBOARD_ORIGIN + '/history'))).toBeNull();
+  expect(logins).toBe(2);
+});
+
+it('does not fall back to Access when an injected reader login rejects', async () => {
+  const { env } = fixture(access);
+  let logins = 0;
+  const app = createApplication(env, {
+    accessKey: async () => keys.publicKey,
+    readerLogin: async () => {
+      logins++;
+      return undefined;
+    },
+  });
+  const response = await app.fetch(browser('/api/session', await assertion()));
+  expect(response.status).toBe(401);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(logins).toBe(1);
+});
+
+it('fails closed when an injected reader login throws', async () => {
+  const { env } = fixture(access);
+  const app = createApplication(env, {
+    readerLogin: async () => {
+      throw new Error('reader store unavailable');
+    },
+  });
+  const response = await app.fetch(new Request(access.DASHBOARD_ORIGIN + '/api/session'));
+  expect(response.status).toBe(401);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+});
 it('reviews the updated head and serves the private job from D1 after Gitea goes offline', async () => {
   const { app, live, reviews, statuses } = fixture(
     { ...access, GITEA_PUBLIC_URL: 'https://forge.test/site/' },
