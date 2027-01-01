@@ -50,6 +50,7 @@ export interface InferenceWorkerEnv {
 }
 
 export type InferenceWaitUntil = (task: Promise<unknown>) => void;
+export type InferenceUpstreamFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 const json = (body: unknown, status: number): Response =>
   Response.json(body, {
@@ -88,10 +89,16 @@ const selectedRoute = (
 export class InferenceService {
   readonly #env: InferenceWorkerEnv;
   readonly #waitUntil: InferenceWaitUntil;
+  readonly #fetch: InferenceUpstreamFetch | undefined;
 
-  constructor(env: InferenceWorkerEnv, waitUntil: InferenceWaitUntil) {
+  constructor(
+    env: InferenceWorkerEnv,
+    waitUntil: InferenceWaitUntil,
+    fetch?: InferenceUpstreamFetch,
+  ) {
     this.#env = env;
     this.#waitUntil = waitUntil;
+    this.#fetch = fetch;
   }
 
   async #handleInference(
@@ -111,31 +118,21 @@ export class InferenceService {
     const admitted = await admitRequest(this.#env.RELAY_DB, requestId, grant, route);
     if (!admitted) return error(401, 'unauthorized');
 
+    const relayOptions = {
+      database: this.#env.RELAY_DB,
+      requestId,
+      gateway,
+      grant,
+      route,
+      request,
+      waitUntil: this.#waitUntil,
+      ...(this.#fetch === undefined ? {} : { fetch: this.#fetch }),
+    };
     if (profile === 'responses') {
-      return Effect.runPromise(
-        relayResponses({
-          database: this.#env.RELAY_DB,
-          requestId,
-          gateway,
-          grant,
-          route,
-          request,
-          waitUntil: this.#waitUntil,
-        }),
-      );
+      return Effect.runPromise(relayResponses(relayOptions));
     }
 
-    return Effect.runPromise(
-      relayInference({
-        database: this.#env.RELAY_DB,
-        requestId,
-        gateway,
-        grant,
-        route,
-        request,
-        waitUntil: this.#waitUntil,
-      }),
-    );
+    return Effect.runPromise(relayInference(relayOptions));
   }
 
   fetch(request: Request): Response | Promise<Response> {
