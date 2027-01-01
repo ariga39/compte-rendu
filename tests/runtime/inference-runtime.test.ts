@@ -130,6 +130,36 @@ const drain = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
 };
 
 describe('Inference Worker runtime boundaries', () => {
+  it('exports the hosted WorkerEntrypoint as both the named and default export', async () => {
+    const hosted = await import('../../apps/inference-worker/src/worker');
+    expect(hosted.default).toBe(hosted.InferenceWorker);
+  });
+
+  it('rejects unknown HTTP routes and methods with no-store empty responses', async () => {
+    const unknown = await runtime.INFERENCE.fetch(
+      new Request('https://inference.internal/not-a-route'),
+    );
+    expect(unknown.status).toBe(404);
+    expect(unknown.headers.get('cache-control')).toBe('no-store');
+    expect(await unknown.text()).toBe('');
+
+    const method = await runtime.INFERENCE.fetch(
+      new Request(`https://inference.internal${chatPath('deepseek-review')}`, { method: 'GET' }),
+    );
+    expect(method.status).toBe(405);
+    expect(method.headers.get('cache-control')).toBe('no-store');
+    expect(await method.text()).toBe('');
+  });
+
+  it('keeps RPC input validation at the service-binding boundary', async () => {
+    await expect(runtime.INFERENCE.usage({ jobId: '' })).resolves.toBeNull();
+    await expect(runtime.INFERENCE.usage({ jobId: 'x', extra: true } as never)).resolves.toBeNull();
+    await expect(runtime.INFERENCE.effortDetails({ jobId: '' })).resolves.toBeNull();
+    await expect(
+      runtime.INFERENCE.effortDetails({ jobId: 'x', extra: true } as never),
+    ).resolves.toBeNull();
+  });
+
   it('keeps grant control off the public HTTP interface', async () => {
     const now = await d1Now();
     for (const path of ['/grants', '/grants/revoke', '/runner-llm/grants']) {
