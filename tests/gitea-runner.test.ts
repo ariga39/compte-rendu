@@ -275,6 +275,42 @@ it('gives the Gitea agent only local context, Git and inference access', async (
   expect(config).not.toContain(token);
 });
 
+it('uses the ordered private inference LAN policy on the Gitea microsandbox path', async () => {
+  const caRoot = await mkdtemp(join(tmpdir(), 'gitea-runner-ca-'));
+  onTestFinished(() => rm(caRoot, { recursive: true, force: true }));
+  const caFile = join(caRoot, 'inference-ca.pem');
+  await writeFile(caFile, 'fixture-ca');
+  vi.stubEnv('MICROSANDBOX_INFERENCE_PRIVATE_IPV4', '10.20.30.40');
+  vi.stubEnv('MICROSANDBOX_INFERENCE_CA_FILE', caFile);
+  const { observed, review } = await forge(true);
+  await review();
+  const { args, env } = observed;
+  const rules = args.flatMap((value, index) => (value === '--net-rule' ? [args[index + 1]!] : []));
+  expect(args[args.indexOf('--deployment-profile') + 1]).toBe('single-tenant');
+  expect(args[args.indexOf('--security') + 1]).toBe('restricted');
+  expect(args.includes('--no-dns-rebind-protection')).toBe(false);
+  expect(args[args.indexOf('--max-tcp-connections') + 1]).toBe('1024');
+  expect(args[args.indexOf('--max-udp-connections') + 1]).toBe('1024');
+  expect(args[args.indexOf('--max-duration') + 1]).toBe('2h');
+  expect(args[args.indexOf('--net-default') + 1]).toBe('deny');
+  expect(rules).toEqual([
+    'allow@inference.example:tcp:443',
+    'deny@10.20.30.40:tcp:1-65535',
+    'allow@10.20.30.40:tcp',
+  ]);
+  expect(args).toContain('--tls-intercept');
+  expect(args[args.indexOf('--tls-upstream-ca-cert-for') + 1]).toBe(`inference.example=${caFile}`);
+  expect(args.join(' ')).not.toContain('allow@dns');
+  expect(args.filter((value) => value === '--secret')).toHaveLength(1);
+  expect(args.join(' ')).not.toContain('GH_TOKEN');
+  expect(env.OPENCODE_API_KEY).toBeTruthy();
+  expect(env).not.toHaveProperty('GITEA_BASE_URL');
+  expect(env).not.toHaveProperty('GITEA_READ_USERNAME');
+  expect(env).not.toHaveProperty('GITEA_READ_TOKEN');
+  expect(env).not.toHaveProperty('MICROSANDBOX_INFERENCE_PRIVATE_IPV4');
+  expect(JSON.stringify(env)).not.toContain(token);
+});
+
 it('fails Gitea execution without host credentials', async () => {
   vi.stubEnv('GITEA_BASE_URL', undefined);
   vi.stubEnv('GITEA_READ_USERNAME', undefined);

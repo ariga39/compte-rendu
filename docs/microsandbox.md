@@ -2,7 +2,8 @@
 
 This optional Runner backend runs a local KVM microVM for each job. It requires
 Linux with accessible KVM, the managed HTTPS inference relay, and a locally
-loaded review image. The tested CLI is microsandbox 0.7.16 on x86-64. Download
+loaded review image. The tested CLI is microsandbox 0.7.16 on x86-64; the
+private inference LAN policy below was also verified with 0.8.7. Download
 the release for the Runner architecture, verify its published checksum and
 install its bundled runtime libraries. [Upstream release](https://github.com/superradcompany/microsandbox/releases/tag/v0.7.16)
 
@@ -63,6 +64,42 @@ multi-tenant profile, a hostname that resolves to a private or rebinding
 address stays blocked even when its CA is trusted. Do not set
 `MICROSANDBOX_ALLOW_FAKE_IP=1` to bypass that block unless the deployment meets
 the trusted transparent-proxy conditions above.
+
+## Private inference LAN
+
+For a standalone Gitea pilot whose inference relay resolves to a dedicated
+RFC1918 address, set `MICROSANDBOX_INFERENCE_PRIVATE_IPV4` to that explicit
+canonical IPv4 address. Runner accepts only canonical dotted-quad addresses in
+`10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`; other values fail
+configuration before claiming work. This opt-in policy uses the
+`single-tenant` deployment profile with `restricted` security, retains the
+connection limits, `--tls-intercept` and the scoped
+`--tls-upstream-ca-cert-for` CA setting, and keeps DNS rebinding protection
+enabled. No broad `allow@dns` rule is added. VM creation uses these ordered
+network arguments:
+
+```sh
+--net-default deny
+--net-rule allow@inference.example:tcp:443
+--net-rule deny@10.20.30.40:tcp:1-65535
+--net-rule allow@10.20.30.40:tcp
+```
+
+The last portless allow exists only for DNS response filtering, not general
+egress. The option conflicts with `MICROSANDBOX_ALLOW_FAKE_IP=1` and is
+rejected for GitHub jobs that carry a proxied SCM secret; only the Gitea job
+path uses it. Gitea read credentials stay in the Runner process and are not
+passed to the `msb` create environment. With the variable unset, existing
+multi-tenant and Fake IP create arguments are unchanged.
+
+The hostname rule authorizes a name and does not pin public DNS: the answer can
+change, and a guest rule does not reserve the address or control host routing.
+Destination pinning for sandbox-originated inference traffic requires trusted
+operator-controlled DNS that resolves the inference hostname to the selected
+address and a host firewall that restricts that inference traffic to the same
+destination. Do not apply that narrow rule to all Runner host egress: the host
+Runner still needs separate outbound paths for Gitea Git and API access, the
+application callback, and DNS.
 
 ## Isolation and operation
 

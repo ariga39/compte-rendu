@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { accessSync, constants, statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
+import { isIPv4 } from 'node:net';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { Option, Schema } from 'effect';
@@ -104,10 +105,14 @@ const createMicrosandboxJobSandbox = (
   program: string,
   image: string,
   allowFakeIp: boolean,
+  inferencePrivateIpv4: string | undefined,
   inferenceCaFile: string | undefined,
   backendCommand: MsbCommand,
   spec: SandboxJobSpec,
 ): JobSandbox => {
+  if (inferencePrivateIpv4 !== undefined && spec.scmSecret !== undefined) {
+    throw new Error('MICROSANDBOX_INFERENCE_PRIVATE_IPV4 cannot be used with a proxied SCM secret');
+  }
   const { name } = spec;
   let catalog: string | undefined;
   let created = false;
@@ -135,6 +140,17 @@ const createMicrosandboxJobSandbox = (
       `XDG_STATE_HOME=${evidenceRoot}/state`,
     ];
     catalog = await microsandboxCatalogIdentity();
+    const netRules =
+      inferencePrivateIpv4 === undefined
+        ? ['--net-rule', `allow@${host}:tcp:443` + (secret ? `,allow@${secret.host}:tcp:443` : '')]
+        : [
+            '--net-rule',
+            `allow@${host}:tcp:443`,
+            '--net-rule',
+            `deny@${inferencePrivateIpv4}:tcp:1-65535`,
+            '--net-rule',
+            `allow@${inferencePrivateIpv4}:tcp`,
+          ];
     const result = await command(
       [
         'create',
@@ -145,7 +161,7 @@ const createMicrosandboxJobSandbox = (
         '--security',
         'restricted',
         '--deployment-profile',
-        allowFakeIp ? 'single-tenant' : 'multi-tenant',
+        allowFakeIp || inferencePrivateIpv4 !== undefined ? 'single-tenant' : 'multi-tenant',
         ...(allowFakeIp ? ['--no-dns-rebind-protection'] : []),
         '--max-tcp-connections',
         '1024',
@@ -163,8 +179,7 @@ const createMicrosandboxJobSandbox = (
         ]),
         '--net-default',
         'deny',
-        '--net-rule',
-        `allow@${host}:tcp:443` + (secret ? `,allow@${secret.host}:tcp:443` : ''),
+        ...netRules,
         '--tls-intercept',
         ...(inferenceCaFile === undefined
           ? []
@@ -288,14 +303,36 @@ const validateInferenceCaFile = (configured: string | undefined): string | undef
   return caFile;
 };
 
+const validateInferencePrivateIpv4 = (configured: string | undefined): string | undefined => {
+  if (configured === undefined || configured.trim().length === 0) return undefined;
+  const octets = configured.split('.').map(Number);
+  const privateRange =
+    octets.length === 4 &&
+    (octets[0] === 10 ||
+      (octets[0] === 172 && octets[1]! >= 16 && octets[1]! <= 31) ||
+      (octets[0] === 192 && octets[1] === 168));
+  if (!isIPv4(configured) || !privateRange) {
+    throw new Error('MICROSANDBOX_INFERENCE_PRIVATE_IPV4 must be a canonical RFC1918 IPv4 address');
+  }
+  return configured;
+};
+
 export const createMicrosandboxSandboxBackend = (
   options: MicrosandboxSandboxBackendOptions,
 ): SandboxBackend => {
   const image = nonEmpty(options.image) ?? nonEmpty(process.env.MICROSANDBOX_IMAGE);
   if (image === undefined) throw new Error('Microsandbox requires MICROSANDBOX_IMAGE');
   const inferenceCaFile = validateInferenceCaFile(process.env.MICROSANDBOX_INFERENCE_CA_FILE);
+  const inferencePrivateIpv4 = validateInferencePrivateIpv4(
+    process.env.MICROSANDBOX_INFERENCE_PRIVATE_IPV4,
+  );
   const program = nonEmpty(process.env.RUNNER_SANDBOX_CLI) ?? 'msb';
   const allowFakeIp = options.allowFakeIp ?? process.env.MICROSANDBOX_ALLOW_FAKE_IP === '1';
+  if (inferencePrivateIpv4 !== undefined && allowFakeIp) {
+    throw new Error(
+      'MICROSANDBOX_INFERENCE_PRIVATE_IPV4 conflicts with MICROSANDBOX_ALLOW_FAKE_IP',
+    );
+  }
   let health: SandboxHealth = 'unready';
   let retryAt = 0;
   const backendCommand: MsbCommand = (args, diagnostic, processOptions) =>
@@ -338,6 +375,7 @@ export const createMicrosandboxSandboxBackend = (
         program,
         image,
         allowFakeIp,
+        inferencePrivateIpv4,
         inferenceCaFile,
         backendCommand,
         spec,

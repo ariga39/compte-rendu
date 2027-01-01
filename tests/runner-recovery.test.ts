@@ -269,6 +269,104 @@ describe('Runner confirmed cleanup recovery', () => {
     }
   });
 
+  it('rejects invalid microsandbox private inference IPv4 configuration without exposing its value', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cr-msb-private-ipv4-invalid-'));
+    try {
+      await mkdir(join(root, 'db'));
+      await writeFile(join(root, 'db', 'msb.db'), '');
+      vi.stubEnv('MSB_HOME', root);
+      for (const value of [
+        'secret-private-token',
+        '10.0.0.01',
+        '10.0.0.256',
+        '10.0.0',
+        '172.15.0.1',
+        '172.32.0.1',
+        '192.169.0.1',
+        '127.0.0.1',
+        '169.254.1.1',
+        '8.8.8.8',
+        '10.0.0.1/24',
+        ' 10.20.30.40',
+        '10.20.30.40 ',
+        'fd00::1',
+      ]) {
+        vi.stubEnv('MICROSANDBOX_INFERENCE_PRIVATE_IPV4', value);
+        let message = '';
+        try {
+          await runAgentScenario({
+            microsandbox: true,
+            output: finalMarkdownJsonl(),
+            relayControl: createRelayControl(),
+            modelConfig: relayInferenceModelConfig(),
+            evidenceRoot: root,
+            runId: 'msb-private-ipv4-invalid',
+          });
+        } catch (error) {
+          message = error instanceof Error ? error.message : '';
+        }
+        expect(message).toMatch(/MICROSANDBOX_INFERENCE_PRIVATE_IPV4/);
+        expect(message).toMatch(/RFC1918/);
+        expect(message).not.toContain(value);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects combining the microsandbox private inference IPv4 with Fake IP mode', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cr-msb-private-ipv4-fake-ip-'));
+    try {
+      await mkdir(join(root, 'db'));
+      await writeFile(join(root, 'db', 'msb.db'), '');
+      vi.stubEnv('MSB_HOME', root);
+      vi.stubEnv('MICROSANDBOX_ALLOW_FAKE_IP', '1');
+      vi.stubEnv('MICROSANDBOX_INFERENCE_PRIVATE_IPV4', '10.20.30.40');
+      let message = '';
+      try {
+        await runAgentScenario({
+          microsandbox: true,
+          output: finalMarkdownJsonl(),
+          relayControl: createRelayControl(),
+          modelConfig: relayInferenceModelConfig(),
+          evidenceRoot: root,
+          runId: 'msb-private-ipv4-fake-ip',
+        });
+      } catch (error) {
+        message = error instanceof Error ? error.message : '';
+      }
+      expect(message).toMatch(/MICROSANDBOX_INFERENCE_PRIVATE_IPV4/);
+      expect(message).toMatch(/MICROSANDBOX_ALLOW_FAKE_IP/);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses the private inference IPv4 policy for GitHub jobs with an SCM secret', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cr-msb-private-ipv4-github-'));
+    try {
+      await mkdir(join(root, 'db'));
+      await writeFile(join(root, 'db', 'msb.db'), '');
+      vi.stubEnv('MSB_HOME', root);
+      vi.stubEnv('MICROSANDBOX_INFERENCE_PRIVATE_IPV4', '10.20.30.40');
+      const run = await runAgentScenario({
+        microsandbox: true,
+        output: finalMarkdownJsonl(),
+        relayControl: createRelayControl(),
+        modelConfig: relayInferenceModelConfig(),
+        evidenceRoot: root,
+        runId: 'msb-private-ipv4-github',
+      });
+      expect(run.terminal.status).toBe('failed');
+      expect(run.createArgs).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('ignores the microsandbox inference CA setting for other sandbox runtimes', async () => {
     try {
       vi.stubEnv('MICROSANDBOX_INFERENCE_CA_FILE', join(tmpdir(), 'missing-secret-ca.pem'));
