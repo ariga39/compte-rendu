@@ -134,6 +134,67 @@ describe('Runner desired concurrency', () => {
     }
   });
 
+  it.each([undefined, '0', '1.5'])('rejects incomplete or invalid memory sizing (%s)', (perJob) => {
+    vi.stubEnv('RUNNER_MEMORY_RESERVE_MIB', '4096');
+    vi.stubEnv('RUNNER_MEMORY_PER_JOB_MIB', perJob);
+    expect(() =>
+      createRunner({ authToken: 'runner-test-token', evidenceRoot: sharedEvidenceRoot }),
+    ).toThrow('RUNNER_MEMORY_PER_JOB_MIB');
+  });
+
+  it('holds new work under memory pressure and resumes within the dashboard limit', async () => {
+    vi.stubEnv('RUNNER_MEMORY_RESERVE_MIB', '4096');
+    vi.stubEnv('RUNNER_MEMORY_PER_JOB_MIB', '2048');
+    const memory = vi.spyOn(process, 'availableMemory').mockReturnValue(6 * 2 ** 30);
+    const queue = ['memory-a', 'memory-b', 'memory-c'];
+    let probeObserved = false;
+    const h = startFixture({
+      concurrency: 3,
+      claimIntervalMs: 10,
+      claimFetch: async (_url, init) => {
+        if (init?.method === 'HEAD') {
+          probeObserved = true;
+          return new Response(null, { status: 204, headers: { [concurrencyHeader]: '2' } });
+        }
+        const id = queue.shift();
+        return id ? new Response(jobBody(id)) : new Response(null, { status: 204 });
+      },
+    });
+    try {
+      await vi.waitFor(async () =>
+        expect((await get(h.runner, 'memory-a')).status).toBe('running'),
+      );
+      await vi.waitFor(() => expect(probeObserved).toBe(true));
+      expect(await maintenance(h.runner)).toMatchObject({ activeJobs: 1, memorySlots: 1 });
+      memory.mockReturnValue(12 * 2 ** 30);
+      probeObserved = false;
+      await vi.waitFor(async () =>
+        expect((await get(h.runner, 'memory-b')).status).toBe('running'),
+      );
+      await vi.waitFor(() => expect(probeObserved).toBe(true));
+      expect(await maintenance(h.runner)).toMatchObject({ activeJobs: 2, memorySlots: 4 });
+      memory.mockReturnValue(4 * 2 ** 30);
+      await vi.waitFor(async () => {
+        h.releaseAll();
+        expect(await maintenance(h.runner)).toMatchObject({ activeJobs: 0, memorySlots: 0 });
+      });
+      expect((await get(h.runner, 'memory-c')).status).not.toBe('running');
+      memory.mockReturnValue(6 * 2 ** 30);
+      await vi.waitFor(async () =>
+        expect((await get(h.runner, 'memory-c')).status).toBe('running'),
+      );
+      await vi.waitFor(async () => {
+        h.releaseAll();
+        expect((await maintenance(h.runner)).activeJobs).toBe(0);
+      });
+    } finally {
+      memory.mockRestore();
+      vi.unstubAllEnvs();
+      h.releaseAll();
+      await h.runner.close();
+    }
+  });
+
   it('uses a non-claiming probe to raise capacity while a long review keeps the runner full', async () => {
     const logs = captureLogs();
     const bodies = [jobBody('probe-raise-a'), jobBody('probe-raise-b')];

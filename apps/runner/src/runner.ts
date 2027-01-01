@@ -26,13 +26,13 @@ const CLAIM_REQUEST_TIMEOUT_MS = 30 * 1000;
 const DEFAULT_CONCURRENCY = 1;
 const DISCOVERY_RETRY_INTERVAL_MS = 1_000;
 
-const RunnerConcurrency = Schema.Union([
+const PositiveIntegerSetting = Schema.Union([
   Schema.Int.check(Schema.isGreaterThan(0)),
   Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThan(0)),
 ]);
 
 const resolveConcurrency = (option: number | undefined, env: string | undefined): number => {
-  const decoded = Schema.decodeUnknownOption(RunnerConcurrency)(
+  const decoded = Schema.decodeUnknownOption(PositiveIntegerSetting)(
     option ?? env ?? DEFAULT_CONCURRENCY,
   );
   if (Option.isNone(decoded)) {
@@ -41,11 +41,27 @@ const resolveConcurrency = (option: number | undefined, env: string | undefined)
   return decoded.value;
 };
 
+const resolveMemorySlots = () => {
+  const reserve = process.env.RUNNER_MEMORY_RESERVE_MIB;
+  const perJob = process.env.RUNNER_MEMORY_PER_JOB_MIB;
+  if (reserve === undefined && perJob === undefined) return undefined;
+  const parse = Schema.decodeUnknownOption(PositiveIntegerSetting);
+  const floor = parse(reserve);
+  const slot = parse(perJob);
+  if (Option.isNone(floor) || Option.isNone(slot))
+    throw new Error(
+      'RUNNER_MEMORY_RESERVE_MIB and RUNNER_MEMORY_PER_JOB_MIB must both be positive integers',
+    );
+  return () =>
+    Math.max(0, Math.floor((process.availableMemory() / 2 ** 20 - floor.value) / slot.value));
+};
+
 type MaintenanceStatus = {
   readonly draining: boolean;
   readonly upgradeable: boolean;
   readonly drained: boolean;
   readonly activeJobs: number;
+  readonly memorySlots?: number;
   readonly pendingHandoffs: number;
   readonly claimInFlight: boolean;
   readonly claimPollingHalted: boolean;
@@ -136,6 +152,7 @@ export const createRunner = (options: RunnerOptions = {}) => {
     process.env.RUNNER_CONCURRENCY,
   );
   let effectiveConcurrency = startupConcurrency;
+  const memorySlots = resolveMemorySlots();
   const runtime = createRunnerRuntime(options);
   const {
     sandboxBackend,
@@ -225,6 +242,7 @@ export const createRunner = (options: RunnerOptions = {}) => {
         cleanupBlockedJobs === 0 &&
         cleanupReconciler.recoveringCount() === 0,
       activeJobs,
+      ...(memorySlots ? { memorySlots: memorySlots() } : {}),
       pendingHandoffs: pendingHandoffs.size,
       claimInFlight:
         claim.claiming ||
@@ -518,6 +536,7 @@ export const createRunner = (options: RunnerOptions = {}) => {
     callbackToken,
     modelConfig,
     concurrency: () => effectiveConcurrency,
+    memorySlots,
     applyConcurrency: (value) => {
       const next = value ?? startupConcurrency;
       if (next === effectiveConcurrency) return;
