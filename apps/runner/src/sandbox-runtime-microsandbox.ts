@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import { accessSync, constants, statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { Option, Schema } from 'effect';
 import {
   SandboxCreateError,
@@ -103,6 +104,7 @@ const createMicrosandboxJobSandbox = (
   program: string,
   image: string,
   allowFakeIp: boolean,
+  inferenceCaFile: string | undefined,
   backendCommand: MsbCommand,
   spec: SandboxJobSpec,
 ): JobSandbox => {
@@ -164,6 +166,9 @@ const createMicrosandboxJobSandbox = (
         '--net-rule',
         `allow@${host}:tcp:443` + (secret ? `,allow@${secret.host}:tcp:443` : ''),
         '--tls-intercept',
+        ...(inferenceCaFile === undefined
+          ? []
+          : ['--tls-upstream-ca-cert-for', `${host}=${inferenceCaFile}`]),
         '--secret',
         `OPENCODE_API_KEY:headers=authorization@${host}`,
         ...(secret ? ['--secret', `${secret.name}:headers=authorization@${secret.host}`] : []),
@@ -266,11 +271,29 @@ const nonEmpty = (value: string | undefined): string | undefined => {
   return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
 };
 
+const validateInferenceCaFile = (configured: string | undefined): string | undefined => {
+  const caFile = nonEmpty(configured);
+  if (caFile === undefined) return undefined;
+  if (!isAbsolute(caFile)) {
+    throw new Error('MICROSANDBOX_INFERENCE_CA_FILE must be an absolute path');
+  }
+  try {
+    if (!statSync(caFile).isFile()) {
+      throw new Error('inference CA is not a regular file');
+    }
+    accessSync(caFile, constants.R_OK);
+  } catch {
+    throw new Error('MICROSANDBOX_INFERENCE_CA_FILE must name a readable regular file');
+  }
+  return caFile;
+};
+
 export const createMicrosandboxSandboxBackend = (
   options: MicrosandboxSandboxBackendOptions,
 ): SandboxBackend => {
   const image = nonEmpty(options.image) ?? nonEmpty(process.env.MICROSANDBOX_IMAGE);
   if (image === undefined) throw new Error('Microsandbox requires MICROSANDBOX_IMAGE');
+  const inferenceCaFile = validateInferenceCaFile(process.env.MICROSANDBOX_INFERENCE_CA_FILE);
   const program = nonEmpty(process.env.RUNNER_SANDBOX_CLI) ?? 'msb';
   const allowFakeIp = options.allowFakeIp ?? process.env.MICROSANDBOX_ALLOW_FAKE_IP === '1';
   let health: SandboxHealth = 'unready';
@@ -311,7 +334,14 @@ export const createMicrosandboxSandboxBackend = (
       );
     },
     createJob(spec: SandboxJobSpec): JobSandbox {
-      return createMicrosandboxJobSandbox(program, image, allowFakeIp, backendCommand, spec);
+      return createMicrosandboxJobSandbox(
+        program,
+        image,
+        allowFakeIp,
+        inferenceCaFile,
+        backendCommand,
+        spec,
+      );
     },
   };
 };
