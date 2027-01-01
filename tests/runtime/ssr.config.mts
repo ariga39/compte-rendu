@@ -8,6 +8,13 @@ await writeFile(
   'tests/runtime/.generated/migrations.mjs',
   `export default ${JSON.stringify(migrations)};\n`,
 );
+const relayWorker = {
+  name: 'settings-test-relay',
+  modules: true,
+  compatibilityDate: '2026-08-22',
+  script: `import { WorkerEntrypoint } from 'cloudflare:workers';
+            export default class extends WorkerEntrypoint { catalog() { return { routes: ['review/a'] }; } }`,
+};
 const github = {
   plugins: [
     cloudflareTest({
@@ -20,15 +27,7 @@ const github = {
           DASHBOARD_GITHUB_CLIENT_SECRET: 'test-secret',
         },
         serviceBindings: { INFERENCE_RELAY: { name: 'settings-test-relay' } },
-        workers: [
-          {
-            name: 'settings-test-relay',
-            modules: true,
-            compatibilityDate: '2026-08-22',
-            script: `import { WorkerEntrypoint } from 'cloudflare:workers';
-            export default class extends WorkerEntrypoint { catalog() { return { routes: ['review/a'] }; } }`,
-          },
-        ],
+        workers: [relayWorker],
         outboundService(request) {
           if (
             request.url === 'https://github.com/login/oauth/access_token' &&
@@ -59,16 +58,20 @@ const github = {
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const encode = (data: unknown) => Buffer.from(JSON.stringify(data)).toString('base64url');
 const issuer = 'https://team.cloudflareaccess.com';
-const claims =
-  encode({ alg: 'RS256', kid: 'test' }) +
-  '.' +
-  encode({
-    iss: issuer,
-    aud: 'reviews',
-    email: 'reader@example.test',
-    exp: Math.floor(Date.now() / 1000) + 600,
-  });
-const token = claims + '.' + sign('sha256', Buffer.from(claims), privateKey).toString('base64url');
+const tokenFor = (overrides: Record<string, unknown> = {}) => {
+  const claims =
+    encode({ alg: 'RS256', kid: 'test' }) +
+    '.' +
+    encode({
+      iss: issuer,
+      aud: 'reviews',
+      email: 'reader@example.test',
+      exp: Math.floor(Date.now() / 1000) + 600,
+      ...overrides,
+    });
+  return claims + '.' + sign('sha256', Buffer.from(claims), privateKey).toString('base64url');
+};
+const token = tokenFor();
 const gitea = {
   plugins: [
     cloudflareTest({
@@ -81,7 +84,10 @@ const gitea = {
           CLOUDFLARE_ACCESS_TEAM_DOMAIN: issuer,
           CLOUDFLARE_ACCESS_AUD: 'reviews',
           TEST_ASSERTION: token,
+          TEST_ASSERTION_WRONG_AUDIENCE: tokenFor({ aud: 'other-app' }),
         },
+        serviceBindings: { INFERENCE_RELAY: { name: 'settings-test-relay' } },
+        workers: [relayWorker],
         outboundService(request) {
           if (request.url === issuer + '/cdn-cgi/access/certs')
             return Response.json({

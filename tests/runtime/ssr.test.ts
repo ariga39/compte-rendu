@@ -133,6 +133,54 @@ it('enforces webhook and Runner authentication at the built SvelteKit entry', as
   }
 });
 
+it('keeps hosted GitHub authentication and machine route methods independent of Access headers', async () => {
+  const accessHeaders = {
+    'Cf-Access-Jwt-Assertion': 'forged',
+    'Cf-Access-Authenticated-User-Email': 'reader@example.test',
+    cookie: 'CF_Authorization=forged',
+  };
+  const session = await SELF.fetch('https://reviews.test/api/session', { headers: accessHeaders });
+  expect(session.status).toBe(200);
+  expect(session.headers.get('cache-control')).toBe('no-store');
+  expect(await session.json()).toEqual({ signedIn: false, account: null, operator: false });
+  const settings = await SELF.fetch('https://reviews.test/api/model-settings', {
+    headers: accessHeaders,
+  });
+  expect(settings.status).toBe(401);
+  const getClaim = await SELF.fetch('https://reviews.test/runner-claim', {
+    headers: accessHeaders,
+  });
+  expect(getClaim.status).toBe(405);
+  const headUnauthorized = await SELF.fetch('https://reviews.test/runner-claim', {
+    method: 'HEAD',
+    headers: accessHeaders,
+  });
+  expect(headUnauthorized.status).toBe(401);
+  const headAuthorized = await SELF.fetch('https://reviews.test/runner-claim', {
+    method: 'HEAD',
+    headers: { authorization: 'Bearer test-callback-token' },
+  });
+  expect(headAuthorized.status).toBe(204);
+  expect(headAuthorized.headers.get('cache-control')).toBe('no-store');
+  const runnerPost = await SELF.fetch('https://reviews.test/runner-claim', {
+    method: 'POST',
+    headers: { ...accessHeaders, 'content-type': 'application/json' },
+    body: '{}',
+  });
+  expect(runnerPost.status).toBe(401);
+  const webhook = await SELF.fetch('https://reviews.test/webhooks/github', {
+    method: 'POST',
+    headers: {
+      ...accessHeaders,
+      'content-type': 'application/json',
+      'x-github-event': 'pull_request',
+      'x-github-delivery': 'access-header-check',
+    },
+    body: '{}',
+  });
+  expect(webhook.status).toBe(400);
+});
+
 it('renders persisted public review details and tokens while keeping private review identity out of HTML', async () => {
   const { env } = await import('cloudflare:test');
   const { createD1ReviewStateStore } = await import('../../apps/core/src/review-state-store');
