@@ -507,8 +507,11 @@ Markdown, with one same-session correction before cleanup; the former JSON
 results remain readable. No submission plugin is installed.
 See [review decisions](review-decisions-design.md).
 
-The runner listens only on IPv4 loopback port `8080`. It runs as the persistent
+By default, the runner listens only on IPv4 loopback port `8080`. It runs as the persistent
 service below on the host that also runs the remotely managed Tunnel connector.
+The standalone Compose stack additionally uses the mutually authenticated
+[Runner mTLS](runner-mtls.md) listener for job cancellation; local maintenance
+stays on this loopback port.
 On a first installation, create its environment file with mode `0600` and put
 each required variable on one line in systemd `EnvironmentFile` syntax. Values
 are not shell-expanded, so do not use `export` or backslash continuations, and
