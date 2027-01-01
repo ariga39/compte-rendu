@@ -18,6 +18,7 @@ from experiments and proposals; a research recommendation is not a shipped featu
 | Sign in and grant operator access                                | [Dashboard authorization](review-configuration.md#dashboard-sign-in-and-model-settings)                                                                                                                    |
 | Stop a queued or running review                                  | [Operator cancellation](operations.md#operator-cancellation)                                                                                                                                               |
 | Run reviews with the microsandbox backend                        | [microsandbox](microsandbox.md)                                                                                                                                                                            |
+| Expose the standalone Runner stop endpoint over LAN mTLS         | [Runner LAN mTLS](runner-mtls.md)                                                                                                                                                                          |
 | Find older PoCs, source research and migration decisions         | Removed from `main`: [#406](https://github.com/ariga39/compte-rendu/issues/406) · [archive at e9ba46d](https://github.com/ariga39/compte-rendu/tree/e9ba46dd063c7775e8f86d7514acedc28ae8f40f/docs/archive) |
 
 For end users, the dashboard's `/help` page is rendered from
