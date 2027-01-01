@@ -21,6 +21,10 @@ export type ApplicationEnv = AccessEnv &
   CoreWorkerEnv &
   WebhookEnv & { readonly RUNNER_CALLBACK_TOKEN?: string };
 
+export interface ApplicationDependencies extends CoreWorkerDependencies, AccessDependencies {
+  readonly readerLogin?: (request: Request) => Promise<string | undefined>;
+}
+
 type RequestContext = { waitUntil(task: Promise<unknown>): void };
 const emptyNoStore = (status: number) =>
   new Response(null, { status, headers: { 'cache-control': 'no-store' } });
@@ -28,10 +32,7 @@ const runnerAuthorized = (request: Request, env: ApplicationEnv) =>
   Boolean(env.RUNNER_CALLBACK_TOKEN?.trim()) &&
   request.headers.get('authorization') === `Bearer ${env.RUNNER_CALLBACK_TOKEN}`;
 
-export function createApplication(
-  env: ApplicationEnv,
-  dependencies: CoreWorkerDependencies & AccessDependencies = {},
-) {
+export function createApplication(env: ApplicationEnv, dependencies: ApplicationDependencies = {}) {
   const withCore = <A, E>(
     use: (core: CoreRuntimeShape) => Effect.Effect<A, E>,
     context?: RequestContext,
@@ -240,7 +241,14 @@ export function createApplication(
         if (machine) return machine;
       }
       return Effect.gen(function* () {
-        const login = yield* Effect.promise(() => accessLogin(request, env, dependencies));
+        const login = yield* Effect.promise(async () => {
+          if (!dependencies.readerLogin) return accessLogin(request, env, dependencies);
+          try {
+            return await dependencies.readerLogin(request);
+          } catch {
+            return undefined;
+          }
+        });
         if (!login) return emptyNoStore(401);
         if (path === '/api/session')
           return request.method === 'GET'
