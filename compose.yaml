@@ -1,0 +1,144 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: app
+      args:
+        COMMIT_SHA: ${COMMIT_SHA:-local}
+    image: ${APP_IMAGE:-compte-rendu-standalone-app:local}
+    user: '10001:10001'
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - relay
+    environment:
+      NODE_ENV: production
+      NODE_EXTRA_CA_CERTS: /run/secrets/lan-ca.crt
+      SCM_PLATFORM: gitea
+      GITEA_BASE_URL: ${GITEA_BASE_URL:?Set GITEA_BASE_URL to the HTTPS Gitea base URL}
+      GITEA_PUBLIC_URL: ${GITEA_PUBLIC_URL:-}
+      GITEA_ALLOWED_REPOSITORY_IDS: ${GITEA_ALLOWED_REPOSITORY_IDS:?Set GITEA_ALLOWED_REPOSITORY_IDS as a numeric JSON array}
+      DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:?Set DASHBOARD_ORIGIN to the HTTPS dashboard origin}
+      RELAY_DEFAULT_MODEL_ROUTE: ${RELAY_DEFAULT_MODEL_ROUTE:?Set RELAY_DEFAULT_MODEL_ROUTE}
+      RUNNER_ORIGIN: ${RUNNER_ORIGIN:?Set RUNNER_ORIGIN to the HTTPS Runner job-cancellation mTLS origin}
+      RELAY_CONTROL_URL: ${RELAY_CONTROL_URL:-http://172.29.51.3:8080}
+    secrets:
+      - GITEA_BOT_TOKEN
+      - WEBHOOK_SECRET
+      - RUNNER_CALLBACK_TOKEN
+      - RUNNER_AUTH_TOKEN
+      - READERS
+      - RELAY_CONTROL_TOKEN
+      - runner-ca.crt
+      - runner-client.crt
+      - runner-client.key
+      - lan-ca.crt
+      - source: app-tls.crt
+        target: tls.crt
+      - source: app-tls.key
+        target: tls.key
+    volumes:
+      - app-data:/data
+    networks:
+      control:
+        ipv4_address: 172.29.51.2
+      app-net:
+        aliases:
+          - ${DASHBOARD_HOSTNAME:?Set DASHBOARD_HOSTNAME to the dashboard hostname}
+    ports:
+      - '${DASHBOARD_BIND_ADDRESS:-127.0.0.1}:${DASHBOARD_HOST_PORT:-8443}:8443'
+
+  relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: relay
+      args:
+        COMMIT_SHA: ${COMMIT_SHA:-local}
+    image: ${RELAY_IMAGE:-compte-rendu-standalone-relay:local}
+    user: '10002:10002'
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NODE_ENV: production
+      INFERENCE_ORIGIN: ${INFERENCE_ORIGIN:?Set INFERENCE_ORIGIN to the HTTPS inference origin}
+      AI_GATEWAY_ACCOUNT_ID: ${AI_GATEWAY_ACCOUNT_ID:?Set AI_GATEWAY_ACCOUNT_ID}
+      AI_GATEWAY_ID: ${AI_GATEWAY_ID:?Set AI_GATEWAY_ID}
+      RELAY_CATALOG_SOURCES: ${RELAY_CATALOG_SOURCES:?Set RELAY_CATALOG_SOURCES to a JSON array}
+      RELAY_CONTROL_URL: ${RELAY_CONTROL_URL:-http://172.29.51.3:8080}
+    secrets:
+      - AI_GATEWAY_RUN_TOKEN
+      - RELAY_CONTROL_TOKEN
+      - source: relay-tls.crt
+        target: tls.crt
+      - source: relay-tls.key
+        target: tls.key
+    volumes:
+      - relay-data:/data
+    networks:
+      control:
+        ipv4_address: 172.29.51.3
+      relay-net: {}
+    ports:
+      - '${INFERENCE_BIND_ADDRESS:-127.0.0.1}:${INFERENCE_HOST_PORT:-443}:8443'
+
+volumes:
+  app-data:
+  relay-data:
+
+networks:
+  # Isolated control network: only app and relay join it. Control HTTP is never published.
+  control:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.51.0/24
+  app-net: {}
+  relay-net: {}
+
+secrets:
+  GITEA_BOT_TOKEN:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/GITEA_BOT_TOKEN
+  WEBHOOK_SECRET:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/WEBHOOK_SECRET
+  RUNNER_CALLBACK_TOKEN:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/RUNNER_CALLBACK_TOKEN
+  RUNNER_AUTH_TOKEN:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/RUNNER_AUTH_TOKEN
+  READERS:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/READERS
+  RELAY_CONTROL_TOKEN:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/RELAY_CONTROL_TOKEN
+  AI_GATEWAY_RUN_TOKEN:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/AI_GATEWAY_RUN_TOKEN
+  runner-ca.crt:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/runner-ca.crt
+  runner-client.crt:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/runner-client.crt
+  runner-client.key:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/runner-client.key
+  lan-ca.crt:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/lan-ca.crt
+  app-tls.crt:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/app-tls.crt
+  app-tls.key:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/app-tls.key
+  relay-tls.crt:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/relay-tls.crt
+  relay-tls.key:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/relay-tls.key

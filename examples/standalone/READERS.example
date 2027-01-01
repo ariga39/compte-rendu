@@ -1,0 +1,3 @@
+{
+  "alice": "<SALT_HEX>:<SCRYPT_HASH_HEX>"
+}

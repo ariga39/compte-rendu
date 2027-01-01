@@ -1,0 +1,61 @@
+# Optional overlay for a fresh Gitea instance. Without this file the app uses an existing HTTPS Gitea.
+services:
+  gitea:
+    image: gitea/gitea:1.25.5-rootless@sha256:be0b89adf2fc8657df508303d919c3be33e6413605882919f702177d62960c9a
+    user: '1000:1000'
+    restart: unless-stopped
+    init: true
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export GITEA__security__SECRET_KEY="$$(cat /run/secrets/gitea-secret-key)"
+        exec /usr/bin/dumb-init -- /usr/local/bin/docker-entrypoint.sh
+    environment:
+      GITEA__server__PROTOCOL: https
+      GITEA__server__DOMAIN: ${GITEA_DOMAIN:-gitea.internal}
+      GITEA__server__SSH_DOMAIN: ${GITEA_DOMAIN:-gitea.internal}
+      GITEA__server__ROOT_URL: ${GITEA_PUBLIC_URL:?Set GITEA_PUBLIC_URL to the HTTPS Gitea URL}
+      GITEA__server__HTTP_PORT: '3000'
+      GITEA__server__CERT_FILE: /run/secrets/tls.crt
+      GITEA__server__KEY_FILE: /run/secrets/tls.key
+      GITEA__server__DISABLE_SSH: 'true'
+      GITEA__server__LFS_START_SERVER: 'false'
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__database__PATH: /var/lib/gitea/data/gitea.db
+      GITEA__service__DISABLE_REGISTRATION: 'true'
+      GITEA__service__REQUIRE_SIGNIN_VIEW: 'true'
+      GITEA__security__INSTALL_LOCK: 'true'
+      GITEA__webhook__ALLOWED_HOST_LIST: ${DASHBOARD_HOSTNAME:?Set DASHBOARD_HOSTNAME to the dashboard hostname for the webhook allowlist}
+      GITEA__actions__ENABLED: 'false'
+      GITEA__packages__ENABLED: 'false'
+      SSL_CERT_FILE: /run/secrets/lan-ca.crt
+    secrets:
+      - lan-ca.crt
+      - source: gitea-tls.crt
+        target: tls.crt
+      - source: gitea-tls.key
+        target: tls.key
+      - source: gitea-secret-key
+        target: gitea-secret-key
+    volumes:
+      - gitea-data:/var/lib/gitea
+      - gitea-config:/etc/gitea
+    networks:
+      app-net:
+        aliases:
+          - ${GITEA_DOMAIN:-gitea.internal}
+    ports:
+      - '${GITEA_BIND_ADDRESS:-127.0.0.1}:${GITEA_HOST_PORT:-3000}:3000'
+
+volumes:
+  gitea-data:
+  gitea-config:
+
+secrets:
+  gitea-tls.crt:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/gitea-tls.crt
+  gitea-tls.key:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/gitea-tls.key
+  gitea-secret-key:
+    file: ${SECRETS_DIR:?Set SECRETS_DIR to the secret directory}/gitea-secret-key
