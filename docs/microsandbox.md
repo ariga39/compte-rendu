@@ -44,6 +44,26 @@ restricted security, deny-by-default egress and the two host/443 rules. With
 the option unset, Runner uses multi-tenant and keeps rebinding protection.
 Both profiles cap each VM at 1,024 TCP connections and 1,024 UDP relay sessions.
 
+## Private inference CA
+
+When the inference relay certificate chains to a private CA, set
+`MICROSANDBOX_INFERENCE_CA_FILE` to the absolute path of a readable CA
+certificate file on the Runner host. Runner validates that path before claiming
+work and passes it to `msb create` as
+`--tls-upstream-ca-cert-for <inference-hostname>=<path>` alongside
+`--tls-intercept`. Only the validated inference hostname receives this trust.
+The file is not mounted into the guest or added to global guest trust, and DNS
+and network policy are unchanged. Leave the variable unset to keep the previous
+behavior.
+
+Trusting the CA changes certificate verification only. It does not allow
+connections to private addresses, add hosts or ports, disable TLS hostname
+verification, or relax DNS rebinding protection. Under the default
+multi-tenant profile, a hostname that resolves to a private or rebinding
+address stays blocked even when its CA is trusted. Do not set
+`MICROSANDBOX_ALLOW_FAKE_IP=1` to bypass that block unless the deployment meets
+the trusted transparent-proxy conditions above.
+
 ## Isolation and operation
 
 Runner requests 4 CPUs, 8 GiB memory and a two-hour VM lifetime per review.

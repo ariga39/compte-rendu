@@ -172,6 +172,119 @@ describe('Runner confirmed cleanup recovery', () => {
     },
   );
 
+  it('trusts the configured inference CA only for the validated inference hostname', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cr-msb-inference-ca-'));
+    try {
+      await mkdir(join(root, 'db'));
+      await writeFile(join(root, 'db', 'msb.db'), '');
+      const caFile = join(root, 'inference ca.pem');
+      await writeFile(caFile, 'fixture-ca');
+      vi.stubEnv('MSB_HOME', root);
+      vi.stubEnv('MICROSANDBOX_INFERENCE_CA_FILE', caFile);
+      const run = await runAgentScenario({
+        microsandbox: true,
+        output: finalMarkdownJsonl(),
+        relayControl: createRelayControl(),
+        modelConfig: relayInferenceModelConfig(),
+        evidenceRoot: root,
+        runId: 'msb-inference-ca',
+      });
+      const args = run.createArgs ?? [];
+      const flag = '--tls-upstream-ca-cert-for';
+      expect(args.filter((value) => value === flag)).toHaveLength(1);
+      expect(args[args.indexOf(flag) + 1]).toBe(`inference.example=${caFile}`);
+      expect(args).toContain('--tls-intercept');
+      expect(args.filter((value) => value.startsWith('--tls-')).sort()).toEqual([
+        '--tls-intercept',
+        '--tls-upstream-ca-cert-for',
+      ]);
+      expect(args.filter((value) => value.includes(caFile))).toEqual([
+        `inference.example=${caFile}`,
+      ]);
+      expect(args[args.indexOf('--net-rule') + 1]).toBe(
+        'allow@inference.example:tcp:443,allow@api.github.com:tcp:443',
+      );
+      expect(args.includes('--no-dns-rebind-protection')).toBe(false);
+      expect(args[args.indexOf('--deployment-profile') + 1]).toBe('multi-tenant');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves microsandbox create arguments unchanged when the inference CA is unset', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cr-msb-inference-ca-unset-'));
+    try {
+      await mkdir(join(root, 'db'));
+      await writeFile(join(root, 'db', 'msb.db'), '');
+      vi.stubEnv('MSB_HOME', root);
+      vi.stubEnv('MICROSANDBOX_INFERENCE_CA_FILE', undefined);
+      const run = await runAgentScenario({
+        microsandbox: true,
+        output: finalMarkdownJsonl(),
+        relayControl: createRelayControl(),
+        modelConfig: relayInferenceModelConfig(),
+        evidenceRoot: root,
+        runId: 'msb-inference-ca-unset',
+      });
+      const args = run.createArgs ?? [];
+      expect(args).not.toContain('--tls-upstream-ca-cert-for');
+      expect(args.filter((value) => value.startsWith('--tls-'))).toEqual(['--tls-intercept']);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects invalid inference CA configuration without exposing its value', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cr-msb-inference-ca-invalid-'));
+    try {
+      const missing = join(root, 'secret-ca-token.pem');
+      for (const [value, reason] of [
+        ['secret-ca-token.pem', /absolute path/],
+        [missing, /readable regular file/],
+        [root, /readable regular file/],
+      ] as const) {
+        vi.stubEnv('MICROSANDBOX_INFERENCE_CA_FILE', value);
+        let message = '';
+        try {
+          await runAgentScenario({
+            microsandbox: true,
+            output: finalMarkdownJsonl(),
+            relayControl: createRelayControl(),
+            modelConfig: relayInferenceModelConfig(),
+            evidenceRoot: root,
+            runId: 'msb-inference-ca-invalid',
+          });
+        } catch (error) {
+          message = error instanceof Error ? error.message : '';
+        }
+        expect(message).toMatch(/MICROSANDBOX_INFERENCE_CA_FILE/);
+        expect(message).toMatch(reason);
+        expect(message).not.toContain('secret-ca-token');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores the microsandbox inference CA setting for other sandbox runtimes', async () => {
+    try {
+      vi.stubEnv('MICROSANDBOX_INFERENCE_CA_FILE', join(tmpdir(), 'missing-secret-ca.pem'));
+      const run = await runAgentScenario({
+        output: finalMarkdownJsonl(),
+        relayControl: createRelayControl(),
+        modelConfig: relayInferenceModelConfig(),
+        runId: 'sbx-inference-ca-ignored',
+      });
+      expect(run.terminal.status).toBe('succeeded');
+      expect(run.createArgs ?? []).not.toContain('--tls-upstream-ca-cert-for');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('runs through microsandbox and reconciles failed teardown only against the original backend after restart', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cr-msb-recovery-'));
     const relay = createRelayControl();
