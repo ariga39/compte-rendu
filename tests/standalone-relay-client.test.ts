@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createRelayClient } from '../apps/standalone/src/relay-client';
 
 const startServer = async (
@@ -185,10 +185,53 @@ describe('standalone relay control client', () => {
     await expect(client.usage({ jobId: 'job-1' })).rejects.toThrow();
   });
 
-  it('rejects an invalid control URL or empty token at construction', () => {
-    expect(() => createRelayClient('ftp://relay.internal', 'token')).toThrow();
-    expect(() => createRelayClient('http://user:pass@relay.internal:8080', 'token')).toThrow();
-    expect(() => createRelayClient('http://relay.internal:8080/path', 'token')).toThrow();
-    expect(() => createRelayClient('http://relay.internal:8080', '')).toThrow();
+  it('accepts only canonical private IPv4 control origins before any request is sent', () => {
+    const rejected = [
+      'ftp://10.0.0.1:8080',
+      'http://8.8.8.8:8080',
+      'http://1.1.1.1:8080',
+      'http://0.0.0.0:8080',
+      'http://172.15.255.255:8080',
+      'http://172.32.0.1:8080',
+      'http://192.169.0.1:8080',
+      'http://169.254.1.1:8080',
+      'http://100.64.1.1:8080',
+      'http://relay.internal:8080',
+      'http://localhost:8080',
+      'http://[::1]:8080',
+      'http://[fd00::1]:8080',
+      'http://127.000.000.001:8080',
+      'http://127.1:8080',
+      'http://2130706433:8080',
+      'http://0x7f.0.0.1:8080',
+      'http://user:pass@10.0.0.1:8080',
+      'http://10.0.0.1:8080/path',
+      'http://10.0.0.1:8080?extra=1',
+      'http://10.0.0.1:8080#fragment',
+      'http://10.0.0.256:8080',
+      'http://10.0.0.1:99999',
+    ];
+    for (const url of rejected) {
+      const fetch = vi.fn();
+      expect(() => createRelayClient(url, 'token', { fetch })).toThrow();
+      expect(fetch).not.toHaveBeenCalled();
+    }
+
+    const accepted = [
+      'http://10.1.2.3:8080',
+      'http://172.16.0.1:8080',
+      'http://172.29.51.3:8080',
+      'http://172.31.255.254:8080',
+      'http://192.168.1.10:8080',
+      'http://127.0.0.1:8080',
+      'http://127.0.0.1:8080/',
+      'http://127.0.0.1:0',
+    ];
+    for (const url of accepted) {
+      const fetch = vi.fn();
+      expect(() => createRelayClient(url, 'token', { fetch })).not.toThrow();
+      expect(fetch).not.toHaveBeenCalled();
+    }
+    expect(() => createRelayClient('http://10.0.0.1:8080', '')).toThrow();
   });
 });

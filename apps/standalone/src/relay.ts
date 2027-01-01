@@ -12,6 +12,7 @@ import { RelayCatalogSources } from '../../inference-worker/src/catalog-config';
 import { InferenceService, type InferenceWorkerEnv } from '../../inference-worker/src/service';
 import { createRelayControlHandler } from './relay-control';
 import { createNodeHttpBridge } from './relay-http';
+import { parseRelayControlUrl } from './relay-protocol';
 import { scheduleHourlySweep } from './relay-sweep';
 import { openStandaloneDatabase, type StandaloneDatabase } from './sqlite';
 
@@ -71,33 +72,6 @@ const requiredEnv = (env: Environment, name: string): string => {
   return value;
 };
 
-const parseControlUrl = (
-  value: string,
-): { readonly origin: string; readonly host: string; readonly port: number } => {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error('RELAY_CONTROL_URL must be an absolute HTTP URL');
-  }
-  if (
-    url.protocol !== 'http:' ||
-    url.username !== '' ||
-    url.password !== '' ||
-    url.pathname !== '/' ||
-    url.search !== '' ||
-    url.hash !== '' ||
-    url.hostname === ''
-  )
-    throw new Error('RELAY_CONTROL_URL must be an HTTP origin without credentials or path');
-  if (url.hostname === '0.0.0.0' || url.hostname === '::' || url.hostname === '[::]')
-    throw new Error('RELAY_CONTROL_URL must bind a dedicated internal IP address');
-  const port = url.port === '' ? 80 : Number(url.port);
-  if (!Number.isInteger(port) || port < 0 || port > 65_535)
-    throw new Error('RELAY_CONTROL_URL has an invalid port');
-  return { origin: url.origin, host: url.hostname, port };
-};
-
 const validateCatalogSources = (value: string): void => {
   try {
     Schema.decodeUnknownSync(Schema.fromJsonString(RelayCatalogSources), {
@@ -155,7 +129,9 @@ export const startRelay = async (options: RelayServeOptions = {}): Promise<Runni
   const inferenceOrigin = canonicalDashboardOrigin(requiredEnv(env, 'INFERENCE_ORIGIN'));
   if (inferenceOrigin === null)
     throw new Error('INFERENCE_ORIGIN must be an HTTPS origin without credentials or path');
-  const parsedControl = parseControlUrl(requiredEnv(env, 'RELAY_CONTROL_URL'));
+  const parsedControl = parseRelayControlUrl(requiredEnv(env, 'RELAY_CONTROL_URL'));
+  if (parsedControl.protocol !== 'http:')
+    throw new Error('RELAY_CONTROL_URL must use HTTP on the private control listener');
   const accountId = requiredEnv(env, 'AI_GATEWAY_ACCOUNT_ID');
   const gatewayId = requiredEnv(env, 'AI_GATEWAY_ID');
   if (!GATEWAY_IDENTITY.test(accountId) || !GATEWAY_IDENTITY.test(gatewayId))
@@ -314,10 +290,7 @@ export const startRelay = async (options: RelayServeOptions = {}): Promise<Runni
     database.close();
     throw new Error('Relay server address is unavailable');
   }
-  const controlHostForUrl = parsedControl.host.includes(':')
-    ? `[${parsedControl.host.replace(/^\[|\]$/g, '')}]`
-    : parsedControl.host;
-  const controlUrl = `http://${controlHostForUrl}:${controlAddress.port}`;
+  const controlUrl = `http://${parsedControl.host}:${controlAddress.port}`;
 
   const waitForIdle = async (deadline: number): Promise<boolean> => {
     while (activeRequests.size > 0 || background.size > 0) {

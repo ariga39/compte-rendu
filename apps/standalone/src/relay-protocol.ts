@@ -19,6 +19,60 @@ export const RELAY_CONTROL_PATHS = {
 
 export type RelayControlMethod = keyof typeof RELAY_CONTROL_PATHS;
 
+export interface ParsedRelayControlUrl {
+  readonly origin: string;
+  readonly protocol: 'http:' | 'https:';
+  readonly host: string;
+  readonly port: number;
+}
+
+const CONTROL_URL = /^(https?):\/\/((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?\/?$/i;
+const CONTROL_URL_ERROR =
+  'RELAY_CONTROL_URL must be a canonical private IPv4 literal without credentials or path';
+
+const isPrivateIpv4Literal = (host: string): boolean => {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (part.length === 0 || part.length > 3) return false;
+    if (part.length > 1 && part.startsWith('0')) return false;
+    const value = Number(part);
+    if (!Number.isInteger(value) || value < 0 || value > 255) return false;
+    octets.push(value);
+  }
+  const [first, second] = octets;
+  if (first === undefined || second === undefined) return false;
+  return (
+    first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168) ||
+    first === 127
+  );
+};
+
+export const parseRelayControlUrl = (value: string): ParsedRelayControlUrl => {
+  if (typeof value !== 'string' || value.length === 0 || value.trim() !== value)
+    throw new Error(CONTROL_URL_ERROR);
+  const match = CONTROL_URL.exec(value);
+  if (match === null) throw new Error(CONTROL_URL_ERROR);
+  const [, scheme, host, portText] = match;
+  if (scheme === undefined || host === undefined) throw new Error(CONTROL_URL_ERROR);
+  if (!isPrivateIpv4Literal(host)) throw new Error(CONTROL_URL_ERROR);
+  if (portText !== undefined && portText.length > 1 && portText.startsWith('0'))
+    throw new Error(CONTROL_URL_ERROR);
+  const protocol: 'http:' | 'https:' = scheme.toLowerCase() === 'https' ? 'https:' : 'http:';
+  const port = portText === undefined ? (protocol === 'https:' ? 443 : 80) : Number(portText);
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error(CONTROL_URL_ERROR);
+  let origin: string;
+  try {
+    origin = new URL(`${protocol}//${host}:${port}`).origin;
+  } catch {
+    throw new Error(CONTROL_URL_ERROR);
+  }
+  return { origin, protocol, host, port };
+};
+
 export const CatalogControlInput = Schema.Struct({
   includeAliases: Schema.optionalKey(Schema.Boolean),
   includeModels: Schema.optionalKey(Schema.Boolean),

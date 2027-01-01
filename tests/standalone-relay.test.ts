@@ -409,6 +409,45 @@ describe('standalone inference relay', () => {
     });
   });
 
+  it('rejects public, DNS, wildcard, IPv6 and non-canonical control URLs', async () => {
+    const invalidUrls = [
+      'http://8.8.8.8:8080',
+      'http://172.15.0.1:8080',
+      'http://172.32.0.1:8080',
+      'http://192.169.0.1:8080',
+      'http://169.254.0.1:8080',
+      'http://100.64.0.1:8080',
+      'http://0.0.0.0:8080',
+      'http://relay.internal:8080',
+      'http://localhost:8080',
+      'http://[::1]:8080',
+      'http://[fd00::1]:8080',
+      'http://127.000.000.001:8080',
+      'http://127.1:8080',
+      'http://2130706433:8080',
+      'http://0x7f.0.0.1:8080',
+      'http://user:pass@172.29.51.3:8080',
+      'http://172.29.51.3:8080/path',
+      'http://172.29.51.3:8080?extra=1',
+      'http://172.29.51.3:8080#fragment',
+      'https://172.29.51.3:8080',
+      'http://172.29.51.3:99999',
+    ];
+    for (const RELAY_CONTROL_URL of invalidUrls) {
+      await expect(
+        startRelay({
+          env: {
+            INFERENCE_ORIGIN: 'https://inference.example',
+            RELAY_CONTROL_URL,
+            AI_GATEWAY_ACCOUNT_ID: 'account',
+            AI_GATEWAY_ID: 'gateway',
+            RELAY_CATALOG_SOURCES: CATALOG_SOURCES,
+          },
+        }),
+      ).rejects.toThrow(/RELAY_CONTROL_URL/);
+    }
+  });
+
   it('rejects mismatched SNI and Host, missing SNI and plaintext on the data port', async () => {
     const fixture = await startFixture();
     const port = fixture.relay.dataAddress.port;

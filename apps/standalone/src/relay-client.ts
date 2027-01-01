@@ -14,6 +14,7 @@ import {
   EffortDetailsResult,
   IssueGrantResult,
   ISSUE_CONTROL_SCHEMA,
+  parseRelayControlUrl,
   RELAY_CONTROL_PATHS,
   RefreshCatalogControlInput,
   RevokeGrantResult,
@@ -33,26 +34,6 @@ export interface RelayClientOptions {
   readonly fetch?: typeof fetch;
   readonly timeoutMs?: number;
 }
-
-const normalizeControlUrl = (input: string): string => {
-  let url: URL;
-  try {
-    url = new URL(input);
-  } catch {
-    throw new Error('Relay control URL must be an absolute HTTP URL');
-  }
-  if (
-    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
-    url.username !== '' ||
-    url.password !== '' ||
-    url.pathname !== '/' ||
-    url.search !== '' ||
-    url.hash !== '' ||
-    url.hostname === ''
-  )
-    throw new Error('Relay control URL must be an HTTP origin without credentials or path');
-  return url.origin;
-};
 
 const controlTimeout = (method: RelayControlMethod): number => {
   switch (method) {
@@ -83,7 +64,7 @@ export const createRelayClient = (
   token: string,
   options: RelayClientOptions = {},
 ): NonNullable<CoreWorkerEnv['INFERENCE_RELAY']> => {
-  const origin = normalizeControlUrl(url);
+  const { origin } = parseRelayControlUrl(url);
   if (token.length === 0 || /[\r\n]/.test(token))
     throw new Error('Relay control token is required');
   if (options.timeoutMs !== undefined && !(options.timeoutMs > 0))
